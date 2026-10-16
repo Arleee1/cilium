@@ -111,6 +111,18 @@ rules:
   - get
   - list
   - watch
+{{- if eq (include "ztunnelSpireEnabled" .) "true" }}
+- apiGroups:
+  - spire.spiffe.io
+  resources:
+  - clusterstaticentries
+  verbs:
+  - get
+  - list
+  - create
+  - update
+  - delete
+{{- end }}
 - apiGroups:
   - ""
   resources:
