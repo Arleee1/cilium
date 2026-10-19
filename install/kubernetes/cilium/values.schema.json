@@ -2119,6 +2119,9 @@
                 },
                 "trustDomain": {
                   "type": "string"
+                },
+                "useCRD": {
+                  "type": "boolean"
                 }
               },
               "type": "object"
