@@ -1,4 +1,4 @@
-{{- if eq (include "ztunnelSpireInstallEnabled" .) "true" -}}
+{{- if and (eq (include "ztunnelSpireInstallEnabled" .) "true") .Values.encryption.ztunnel.spire.install.server.serviceAccount.create .Values.rbac.create -}}
 kind: RoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
@@ -15,25 +15,7 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: spire-server
-subjects:
-- kind: ServiceAccount
   name: {{ .Values.encryption.ztunnel.spire.install.server.serviceAccount.name }}
-  namespace: {{ .Values.encryption.ztunnel.spire.install.namespace }}
----
-kind: RoleBinding
-apiVersion: rbac.authorization.k8s.io/v1
-metadata:
-  name: {{ .Values.encryption.ztunnel.spire.install.server.serviceAccount.name }}-pod
-  namespace: {{ .Values.encryption.ztunnel.spire.install.namespace }}
-  {{- with .Values.encryption.ztunnel.spire.annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ .Values.encryption.ztunnel.spire.install.server.serviceAccount.name }}-pod
 subjects:
 - kind: ServiceAccount
   name: {{ .Values.encryption.ztunnel.spire.install.server.serviceAccount.name }}

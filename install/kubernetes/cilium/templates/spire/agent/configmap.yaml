@@ -26,6 +26,9 @@ data:
       trust_domain = {{ .Values.encryption.ztunnel.spire.trustDomain | quote }}
       authorized_delegates = [
         "spiffe://{{ .Values.encryption.ztunnel.spire.trustDomain }}/cilium-agent",
+        {{- if and .Values.encryption.enabled (eq .Values.encryption.type "ztunnel") (eq .Values.encryption.ztunnel.ca.type "spire") }}
+        "spiffe://{{ .Values.encryption.ztunnel.spire.trustDomain }}/ztunnel",
+        {{- end }}
       ]
     }
 
