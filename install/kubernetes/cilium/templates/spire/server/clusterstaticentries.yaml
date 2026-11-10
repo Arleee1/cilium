@@ -1,21 +1,23 @@
 {{- if and (eq (include "ztunnelSpireInstallEnabled" .) "true") .Values.encryption.ztunnel.spire.useCRD -}}
 {{- $trustDomain := .Values.encryption.ztunnel.spire.trustDomain -}}
-{{- $agentID := printf "spiffe://%s/ns/%s/sa/%s" $trustDomain .Values.encryption.ztunnel.spire.install.namespace .Values.encryption.ztunnel.spire.install.agent.serviceAccount.name -}}
+{{- $agentID := include "cilium.spire.agentID" . -}}
 {{- $entries := list
   (dict "name" "agent" "spiffeID" $agentID "parentID" (printf "spiffe://%s/spire/server" $trustDomain) "selectors" (list
     (printf "k8s_psat:cluster:%s" .Values.cluster.name)
     (printf "k8s_psat:agent_ns:%s" .Values.encryption.ztunnel.spire.install.namespace)
     (printf "k8s_psat:agent_sa:%s" .Values.encryption.ztunnel.spire.install.agent.serviceAccount.name)))
-  (dict "name" "cilium-agent" "spiffeID" (printf "spiffe://%s/cilium-agent" $trustDomain) "parentID" $agentID "selectors" (list
-    (printf "k8s:ns:%s" (include "cilium.namespace" .))
-    (printf "k8s:sa:%s" .Values.serviceAccounts.cilium.name)))
-  (dict "name" "cilium-operator" "spiffeID" (printf "spiffe://%s/cilium-operator" $trustDomain) "parentID" $agentID "selectors" (list
-    (printf "k8s:ns:%s" (include "cilium.namespace" .))
-    (printf "k8s:sa:%s" .Values.serviceAccounts.operator.name)))
-  (dict "name" "ztunnel" "spiffeID" (printf "spiffe://%s/ztunnel" $trustDomain) "parentID" $agentID "selectors" (list
-    (printf "k8s:ns:%s" (include "cilium.namespace" .))
-    (printf "k8s:sa:%s" .Values.serviceAccounts.ztunnel.name)))
 -}}
+{{- if eq .Values.encryption.ztunnel.spire.bootstrapProfile "legacy" -}}
+{{- $entries = append $entries (dict "name" "cilium-agent" "spiffeID" (printf "spiffe://%s/cilium-agent" $trustDomain) "parentID" $agentID "selectors" (list
+    (printf "k8s:ns:%s" (include "cilium.namespace" .))
+    (printf "k8s:sa:%s" .Values.serviceAccounts.cilium.name))) -}}
+{{- $entries = append $entries (dict "name" "cilium-operator" "spiffeID" (printf "spiffe://%s/cilium-operator" $trustDomain) "parentID" $agentID "selectors" (list
+    (printf "k8s:ns:%s" (include "cilium.namespace" .))
+    (printf "k8s:sa:%s" .Values.serviceAccounts.operator.name))) -}}
+{{- end -}}
+{{- $entries = append $entries (dict "name" "ztunnel" "spiffeID" (printf "spiffe://%s/ztunnel" $trustDomain) "parentID" $agentID "selectors" (list
+    (printf "k8s:ns:%s" (include "cilium.namespace" .))
+    (printf "k8s:sa:%s" .Values.serviceAccounts.ztunnel.name))) -}}
 {{- range $entry := $entries }}
 ---
 apiVersion: spire.spiffe.io/v1alpha1

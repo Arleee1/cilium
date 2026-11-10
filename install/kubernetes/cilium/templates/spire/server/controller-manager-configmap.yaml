@@ -26,7 +26,7 @@ data:
     trustDomain: {{ .Values.encryption.ztunnel.spire.trustDomain | quote }}
     spireServerSocketPath: /tmp/spire-server/private/api.sock
     watchClassless: true
-    entryIDPrefix: cilium
+    entryIDPrefix: {{ .Values.encryption.ztunnel.spire.install.server.controllerManager.entryIDPrefix | quote }}
     reconcile:
       clusterSPIFFEIDs: false
       clusterStaticEntries: true

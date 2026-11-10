@@ -149,6 +149,17 @@
 {{- end }}
 
 {{/* validate Cilium operator */}}
+{{- $spire := .Values.encryption.ztunnel.spire }}
+{{- if not (has $spire.bootstrapProfile (list "legacy" "ztunnel")) }}
+  {{ fail "encryption.ztunnel.spire.bootstrapProfile must be legacy or ztunnel." }}
+{{- end }}
+{{- if and (not $spire.useCRD) (ne $spire.bootstrapProfile "legacy") }}
+  {{ fail "The ztunnel bootstrap profile requires encryption.ztunnel.spire.useCRD=true." }}
+{{- end }}
+{{- $prefix := .Values.encryption.ztunnel.spire.install.server.controllerManager.entryIDPrefix }}
+{{- if or (not (kindIs "string" $prefix)) (empty $prefix) (regexMatch "[[:space:]]" $prefix) }}
+  {{ fail "encryption.ztunnel.spire.install.server.controllerManager.entryIDPrefix must be a nonempty string without whitespace." }}
+{{- end }}
 {{- range .Values.operator.extraArgs }}
   {{- if regexMatch "^--enable-ztunnel-spiffeid-crd($|=)" . }}
     {{ fail "Remove --enable-ztunnel-spiffeid-crd from operator.extraArgs and use encryption.ztunnel.spire.useCRD instead." }}
@@ -192,6 +203,18 @@
     {{- end }}
   {{- end }}
   {{- if .Values.encryption.ztunnel.spire.useCRD }}
+    {{- if .Release.IsUpgrade }}
+      {{- $existing := lookup "v1" "ConfigMap" .Values.encryption.ztunnel.spire.install.namespace "spire-controller-manager" }}
+      {{- if $existing }}
+        {{- $config := fromYaml (get ($existing.data | default dict) "controller-manager.yaml") }}
+        {{- if or (hasKey $config "Error") (not (hasKey $config "entryIDPrefix")) }}
+          {{ fail "Cannot read existing chart-managed SCM configuration; review the registration migration before upgrading." }}
+        {{- end }}
+        {{- if ne $config.entryIDPrefix $prefix }}
+          {{ fail "Changing the chart-managed SCM entryIDPrefix requires a planned registration migration; preserve the existing scope." }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
     {{- $installCRDs := .Values.encryption.ztunnel.spire.useCRD }}
     {{- if hasKey .Values.encryption.ztunnel.spire.install.crds "enabled" }}
       {{- $installCRDs = .Values.encryption.ztunnel.spire.install.crds.enabled }}

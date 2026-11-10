@@ -97,21 +97,43 @@ still uses one server, a persistent SQLite datastore, the disk KeyManager, and
 the existing bootstrap sidecar. The operator uses the SPIRE Entry API unless
 ``encryption.ztunnel.spire.useCRD=true``.
 
-For a new bundled installation, the two feature controls are
+For a new bundled installation, the main feature controls are
 ``encryption.ztunnel.spire.useCRD=true`` and
 ``encryption.ztunnel.spire.install.server.replicas``. CRD installation,
 controllers, bootstrap registration, and the shared-root reference are derived
 from those settings. The existing SPIRE/ztunnel enablement and the platform
 prerequisites below still apply.
 
-With CRD registration, the operator writes one ``ClusterStaticEntry`` per
-ServiceAccount in enrolled namespaces. Each server runs a colocated
+With CRD registration, the operator writes one literal ``ClusterStaticEntry``
+per ServiceAccount in enrolled namespaces, including unused ServiceAccounts.
+Each workload entry has exactly the namespace and ServiceAccount selectors;
+registration does not enumerate Pods. Each server runs a colocated
 ``spire-controller-manager`` that reconciles those resources into its own
 server over a pod-local private API socket. There is no leader election, shared
 SQLite database, or publisher component. The chart also supplies bootstrap
-``ClusterStaticEntry`` resources for the SPIRE agent node alias, Cilium agent,
-Cilium operator, and ztunnel. Keeping the Cilium identities preserves other
-consumers of the SPIRE integration.
+``ClusterStaticEntry`` resources. The default
+``encryption.ztunnel.spire.bootstrapProfile=legacy`` retains the SPIRE agent
+node alias, Cilium agent, Cilium operator, and ztunnel. Keeping these identities
+preserves other consumers of the SPIRE integration and the direct Entry API
+backend.
+
+For a ztunnel-only CRD deployment, explicitly select
+``encryption.ztunnel.spire.bootstrapProfile=ztunnel``. This supplies only the
+SPIRE agent node alias and ztunnel. It does not collapse all workloads into one
+custom resource: there are still two bootstrap entries plus one entry per
+enrolled namespace/ServiceAccount pair. Do not select this profile if another
+consumer needs the Cilium-agent delegated identity or the operator Entry API
+identity. The chart cannot infer that absence from ``useCRD`` alone, so the
+minimal profile is opt-in and rejected without CRD registration. Existing
+socket mounts and shared authorization settings are retained; selecting the
+profile alone does not restart unrelated components.
+
+Workload entries use the default ``/ztunnel`` parent in both profiles. The
+ztunnel identity itself is parented to the SPIRE agent alias,
+``spiffe://<trust-domain>/ns/<install.namespace>/sa/<install.agent.serviceAccount.name>``.
+Owned workload entries and chart-managed bootstrap entries are classless, and
+the chart-managed controller watches classless entries. An external controller
+must also reconcile classless entries. The Entry API backend is unchanged.
 
 The controller reconciles only ``ClusterStaticEntry`` resources. It does not
 require the ``ClusterSPIFFEID`` or ``ClusterFederatedTrustDomain`` CRDs. Admission
@@ -266,7 +288,15 @@ supplies rendering capabilities; it is not evidence that a cluster has the CRD.
 Bootstrap resources belong to this Helm release and use release-qualified
 names. Operator-created ServiceAccount resources remain owned by
 ``cilium-operator-ztunnel`` and are not Helm-managed. The controller watches
-classless resources and manages only SPIRE entry IDs prefixed with ``cilium.``.
+classless resources and manages only SPIRE entry IDs prefixed with
+``cilium.``. Set
+``encryption.ztunnel.spire.install.server.controllerManager.entryIDPrefix``
+only to the intended ownership prefix, and preserve it across upgrades.
+The chart never enables ``entryIDPrefixCleanup``.
+On connected upgrades of chart-managed SCM, changes to its existing prefix are
+rejected until a separate registration migration establishes the new scope.
+Offline rendering and external SCM cannot establish that migration, so
+preserve their prefix explicitly.
 It does not adopt or garbage-collect existing direct-API registrations.
 Avoid sharing these classless resources between unrelated trust domains.
 
@@ -310,6 +340,11 @@ operation, not a replica-count-only upgrade:
 * The chart neither generates nor reads the root Secret during rendering and
   does not automate root rotation. Root changes require explicit lifecycle
   planning; do not treat replacing Secret contents as a safe rotation procedure.
+* Before minimizing an existing bootstrap set, establish that the Cilium
+  identities have no other consumers, and prove fresh SPIRE-agent node
+  attestation, fresh delegated issuance, renewal and cross-node mTLS.
+  Preserve the required bootstrap entries, workload ownership, the SCM prefix
+  and every independent store.
 
 Before relying on redundancy, verify registration entries on **each** server,
 agent attestation, and cross-node mTLS in an isolated test environment. Pod

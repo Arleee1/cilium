@@ -1799,6 +1799,12 @@
                 "annotations": {
                   "type": "object"
                 },
+                "bootstrapProfile": {
+                  "enum": [
+                    "legacy",
+                    "ztunnel"
+                  ]
+                },
                 "connectionTimeout": {
                   "type": "string"
                 },
@@ -2025,6 +2031,9 @@
                         },
                         "controllerManager": {
                           "properties": {
+                            "entryIDPrefix": {
+                              "pattern": "^\\S+$"
+                            },
                             "image": {
                               "properties": {
                                 "digest": {

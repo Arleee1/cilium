@@ -303,6 +303,21 @@ storage still requires explicit StatefulSet recreation; no PVC is deleted or
 converted automatically. See :ref:`ztunnel_spire_installation` for prerequisites,
 ownership, storage, and verification details.
 
+The default ``encryption.ztunnel.spire.bootstrapProfile=legacy`` preserves
+the four CRD-mode bootstrap identities and the direct Entry API behavior.
+The opt-in ``ztunnel`` profile requires CRD mode and retains only the SPIRE
+agent alias and ztunnel. It still produces one literal workload CSE per
+enrolled namespace/ServiceAccount, including unused accounts. Select it only
+after proving fresh node attestation, issuance and renewal and confirming that
+no other consumer needs the Cilium-agent or operator identity.
+
+Workload entries use the ``/ztunnel`` parent in both profiles.
+Operator-produced and bootstrap entries are classless, and the chart-managed
+controller watches classless entries. Preserve
+``encryption.ztunnel.spire.install.server.controllerManager.entryIDPrefix``;
+connected chart-managed upgrades reject unplanned prefix changes.
+No prefix cleanup is enabled.
+
 .. _kvstore_to_crd_migration:
 
 Migrating from kvstore-backed identities to Kubernetes CRD-backed identities

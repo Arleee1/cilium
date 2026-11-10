@@ -10,3 +10,7 @@ Persistent single-server installations retain their existing CA unless overridde
 spire-upstream-ca
 {{- end -}}
 {{- end -}}
+
+{{- define "cilium.spire.agentID" -}}
+{{- printf "spiffe://%s/ns/%s/sa/%s" .Values.encryption.ztunnel.spire.trustDomain .Values.encryption.ztunnel.spire.install.namespace .Values.encryption.ztunnel.spire.install.agent.serviceAccount.name -}}
+{{- end -}}
