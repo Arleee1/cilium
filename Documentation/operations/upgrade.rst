@@ -279,44 +279,34 @@ available during the upgrade:
   events will be lost.
 
 
-SPIRE CRD registration and server replicas
-------------------------------------------
+SPIRE high availability
+-----------------------
 
-For a new bundled SPIRE installation, ``encryption.ztunnel.spire.useCRD=true``
-automatically includes the ``ClusterStaticEntry`` CRD, per-server controllers,
-and bootstrap registrations. Existing releases must install the CRD before
-upgrading because Helm does not install CRDs during upgrades. Set
-``encryption.ztunnel.spire.install.crds.enabled=false`` to opt out when the
-schema is managed externally, including when using external SPIRE.
+``encryption.ztunnel.spire.ha.enabled=true`` requires the chart-managed
+SPIRE installation (``encryption.ztunnel.spire.install.enabled=true``).
+``encryption.ztunnel.spire.ha.replicas`` defaults to two when HA is enabled
+and scales independent server/controller units with one PVC each by default,
+not a replicated SQL database. The elected Cilium operator installs the
+``ClusterStaticEntry`` CRD if it is missing and ensures the SPIRE agent alias
+and ztunnel bootstrap registrations.
 
-``encryption.ztunnel.spire.install.server.replicas`` scales independent
-server/controller units with one PVC each by default, not a replicated SQL
-database. Multiple servers use the conventional existing ``spire-upstream-ca``
-Secret unless ``server.ca.upstreamSecret`` overrides its name. A persistent
-single server does not start requiring that Secret automatically.
-
-Plan the trust and registration migration before enabling multiple servers.
-Pin ``server.ca.upstreamSecret`` to the intended existing root during that
+Multiple servers use the conventional existing ``spire-upstream-ca`` Secret
+unless ``server.ca.upstreamSecret`` overrides its name. A persistent single
+server does not start requiring that Secret automatically. Plan the trust and
+registration migration before enabling multiple servers. Pin
+``server.ca.upstreamSecret`` to the intended existing root during that
 migration, and retain it when scaling down to one server. Connected upgrades
 reject automatic root-reference changes. Switching between PVC and disposable
-storage still requires explicit StatefulSet recreation; no PVC is deleted or
-converted automatically. See :ref:`ztunnel_spire_installation` for prerequisites,
-ownership, storage, and verification details.
+storage requires explicit StatefulSet recreation; no PVC is deleted or
+converted automatically.
 
-The default ``encryption.ztunnel.spire.bootstrapProfile=legacy`` preserves
-the four CRD-mode bootstrap identities and the direct Entry API behavior.
-The opt-in ``ztunnel`` profile requires CRD mode and retains only the SPIRE
-agent alias and ztunnel. It still produces one literal workload CSE per
-enrolled namespace/ServiceAccount, including unused accounts. Select it only
-after proving fresh node attestation, issuance and renewal and confirming that
-no other consumer needs the Cilium-agent or operator identity.
-
-Workload entries use the ``/ztunnel`` parent in both profiles.
 Operator-produced and bootstrap entries are classless, and the chart-managed
 controller watches classless entries. Preserve
 ``encryption.ztunnel.spire.install.server.controllerManager.entryIDPrefix``;
-connected chart-managed upgrades reject unplanned prefix changes.
-No prefix cleanup is enabled.
+connected chart-managed upgrades reject unplanned prefix changes. No prefix
+cleanup is enabled. Explicitly migrate or retire the Entry API registrations
+of the single-server installation. See :ref:`ztunnel_spire_installation` for
+prerequisites, ownership, storage, and verification details.
 
 .. _kvstore_to_crd_migration:
 

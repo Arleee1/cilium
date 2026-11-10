@@ -95,11 +95,11 @@ certificates. The chart installs SPIRE when
 ``encryption.ztunnel.spire.install.enabled=true``. The default installation
 still uses one server, a persistent SQLite datastore, the disk KeyManager, and
 the existing bootstrap sidecar. The operator uses the SPIRE Entry API unless
-``encryption.ztunnel.spire.useCRD=true``.
+``encryption.ztunnel.spire.ha.enabled=true``.
 
 For a new bundled installation, the main feature controls are
-``encryption.ztunnel.spire.useCRD=true`` and
-``encryption.ztunnel.spire.install.server.replicas``. CRD installation,
+``encryption.ztunnel.spire.ha.enabled=true`` and
+``encryption.ztunnel.spire.ha.replicas``. CRD installation,
 controllers, bootstrap registration, and the shared-root reference are derived
 from those settings. The existing SPIRE/ztunnel enablement and the platform
 prerequisites below still apply.
@@ -109,36 +109,37 @@ per ServiceAccount in enrolled namespaces, including unused ServiceAccounts.
 Each workload entry has exactly the namespace and ServiceAccount selectors;
 registration does not enumerate Pods. Each server runs a colocated
 ``spire-controller-manager`` that reconciles those resources into its own
-server over a pod-local private API socket. There is no leader election, shared
-SQLite database, or publisher component. The chart also supplies bootstrap
-``ClusterStaticEntry`` resources. The default
-``encryption.ztunnel.spire.bootstrapProfile=legacy`` retains the SPIRE agent
-node alias, Cilium agent, Cilium operator, and ztunnel. Keeping these identities
-preserves other consumers of the SPIRE integration and the direct Entry API
-backend.
+server over a pod-local private API socket. SCM does not use leader election,
+a shared SQLite database, or a publisher component. The Cilium operator does
+use its existing elected-leader lifecycle: it establishes the required CRD,
+then verifies or creates exactly two bootstrap ``ClusterStaticEntry`` resources
+before enabling workload registration. These are the SPIRE agent node alias
+and ztunnel, not the optional Cilium-agent and operator identities.
 
-For a ztunnel-only CRD deployment, explicitly select
-``encryption.ztunnel.spire.bootstrapProfile=ztunnel``. This supplies only the
-SPIRE agent node alias and ztunnel. It does not collapse all workloads into one
-custom resource: there are still two bootstrap entries plus one entry per
-enrolled namespace/ServiceAccount pair. Do not select this profile if another
-consumer needs the Cilium-agent delegated identity or the operator Entry API
-identity. The chart cannot infer that absence from ``useCRD`` alone, so the
-minimal profile is opt-in and rejected without CRD registration. Existing
-socket mounts and shared authorization settings are retained; selecting the
-profile alone does not restart unrelated components.
+HA is opt-in, defaults to disabled, and requires the chart-managed SPIRE
+installation (``encryption.ztunnel.spire.install.enabled=true``). Do not
+enable it for other consumers
+that still need the optional identities without providing those registrations
+separately. There are two bootstrap entries plus one entry per enrolled
+namespace/ServiceAccount pair, not one shared workload identity. Existing
+socket mounts and shared authorization settings are retained. The non-HA
+Entry API backend and its bootstrap sidecar are unchanged.
 
-Workload entries use the default ``/ztunnel`` parent in both profiles. The
-ztunnel identity itself is parented to the SPIRE agent alias,
+HA derives the workload parent from the SPIRE agent alias,
 ``spiffe://<trust-domain>/ns/<install.namespace>/sa/<install.agent.serviceAccount.name>``.
-Owned workload entries and chart-managed bootstrap entries are classless, and
-the chart-managed controller watches classless entries. An external controller
-must also reconcile classless entries. The Entry API backend is unchanged.
+The ztunnel identity itself is also parented to that alias. The non-HA backend
+keeps the ``/ztunnel`` workload parent.
+
+Owned workload and bootstrap entries are classless, and the chart-managed
+controller watches classless entries. The chart supplies
+``--mesh-auth-spire-ha`` and an exact two-entry JSON bootstrap configuration
+to the operator. Raw HA and bootstrap flags in ``operator.extraArgs`` are
+rejected so they cannot contradict the public values.
 
 The controller reconciles only ``ClusterStaticEntry`` resources. It does not
 require the ``ClusterSPIFFEID`` or ``ClusterFederatedTrustDomain`` CRDs. Admission
 webhooks are disabled with ``ENABLE_WEBHOOKS=false``; no webhook resources or
-webhook RBAC are installed. Kubernetes still enforces the bundled CRD's OpenAPI
+webhook RBAC are installed. Kubernetes still enforces the embedded CRD's OpenAPI
 schema. Controller logs and resource status report semantic registration
 failures that the schema cannot detect.
 
@@ -154,19 +155,26 @@ Single-server CRD registration
 ------------------------------
 
 CRD registration does not require redundancy. Enable
-``encryption.ztunnel.spire.useCRD=true``, leave
-``encryption.ztunnel.spire.install.server.replicas=1``, and keep
+``encryption.ztunnel.spire.ha.enabled=true``, set
+``encryption.ztunnel.spire.ha.replicas=1``, and keep
 ``server.dataStorage.enabled=true`` for a persistent single server. The bundled
-CRD is installed automatically on a new release. A persistent single server
+CRD is installed by the elected operator if missing. A persistent single server
 keeps its own CA and does not require a new upstream root Secret unless
 ``server.ca.upstreamSecret`` is explicitly set. For an existing release, follow
-the CRD installation and trust migration requirements below.
+the trust migration requirements below.
 
 Multiple SPIRE servers
 ----------------------
 
-``encryption.ztunnel.spire.install.server.replicas`` controls the number of
-SPIRE server/controller pairs, not database replicas. Each server gets its own
+``encryption.ztunnel.spire.ha.replicas`` controls the number of
+SPIRE server/controller pairs, not database replicas. When HA is enabled,
+omitting it selects two pairs. Explicit values must be integers from 1 through
+2147483647; strings, booleans, fractions, null and out-of-range values are
+rejected. When HA is disabled, any explicit ``ha.replicas`` value is an error,
+even if SPIRE installation itself is disabled. The default values intentionally
+omit this key. Non-HA installation remains a single server.
+
+Each server gets its own
 PVC by default. SQLite data is not replicated between servers; their controllers
 reconcile the same CRD registration intent into independent stores.
 
@@ -199,8 +207,7 @@ Before installing, provision the following outside this chart:
   placement can remove protection against node failure.
 
 The following values describe a new release using an existing
-``cilium-spire`` namespace. They need no CRD-installation, storage-mode, or
-root-name override:
+``cilium-spire`` namespace. They need no storage-mode or root-name override:
 
 .. literalinclude:: ../../../examples/kubernetes-ztunnel/spire-ha.yaml
    :language: yaml
@@ -211,7 +218,7 @@ cluster using:
 .. code-block:: shell-session
 
     helm template cilium ./install/kubernetes/cilium --namespace kube-system \
-      --include-crds --values ./examples/kubernetes-ztunnel/spire-ha.yaml
+      --values ./examples/kubernetes-ztunnel/spire-ha.yaml
 
 The StatefulSet creates claims such as ``spire-data-spire-server-0`` and
 ``spire-data-spire-server-1``. Each stores that server's SQLite database and disk
@@ -253,58 +260,70 @@ This is not the default and is not selected when the replica count changes.
 CRD ownership and upgrades
 --------------------------
 
-The ``spire-crds`` subchart bundles the upstream controller-manager
-v0.6.2 ``ClusterStaticEntry`` schema. Its schema and the controller image must
-remain compatible. SPIRE server and agent images remain pinned to 1.15.3.
+The chart pins the upstream controller-manager v0.8.1 image by digest and
+explicitly enables only ``ClusterStaticEntry`` reconciliation.
+``ClusterSPIFFEID`` and federation reconciliation remain disabled.
 
-By default, the dependency follows ``encryption.ztunnel.spire.useCRD``.
-``encryption.ztunnel.spire.install.crds.enabled`` is an optional boolean
-override: ``false`` opts out for an externally managed schema, and ``true``
-explicitly enables schema installation even without bundled SPIRE. Leave the
-override absent for automatic behavior. This dependency is evaluated before
-Helm renders templates, so it also applies when SPIRE itself is external.
+The operator embeds the reviewed v0.6.2 ``ClusterStaticEntry`` schema, which
+supports the fields consumed by controller-manager v0.8.1. The latter's CRD
+adds only top-level ``required: [metadata, spec]`` and updates generator
+metadata; it does not change field schemas, the served/storage version or
+conversion. Operator-produced objects always contain both required fields.
 
-Helm installs files under ``crds/`` only during an initial install. It skips
-existing CRDs without adopting or updating them, and does not delete them on
-uninstall. Enabling the dependency while upgrading an existing Cilium release
-does **not** install a missing CRD. Install it first, for example from this
-checkout:
+HA startup creates the embedded schema if missing, waits for its
+``Established`` condition, and rejects name conflicts, deletion and schema
+differences. An existing matching schema is read without adopting or updating
+it. Schema upgrades require a separate compatibility review. Other SPIRE
+controller-manager CRDs are not required and are not installed or deleted.
+SPIRE server and agent images remain pinned to 1.15.3.
 
-.. code-block:: shell-session
+This SPIRE-specific startup is independent of ``--skip-crd-creation``. That
+flag still protects the general Cilium CRD installer, including deployments
+whose live Cilium schemas are newer than the operator source. Enabling HA does
+not turn general Cilium CRD creation back on.
 
-    helm install cilium-spire-crds ./install/kubernetes/cilium/charts/spire-crds \
-      --namespace kube-system
+The chart does not install CRDs or bootstrap CSEs. A missing CSE CRD is
+handled on either installation or upgrade. The leader checks both bootstrap
+objects before creating missing ones. Existing objects must have the exact
+expected specs and
+``app.kubernetes.io/managed-by=cilium-operator-spire-bootstrap``, with no
+owner references. Matching objects are not updated;
+UIDs, status, finalizers and unrelated metadata survive repeated leader
+startups. Conflicts and RBAC failures fail startup explicitly. Known transient
+API failures and creation races are retried within bounded startup waits.
+Readiness here means persisted bootstrap intent, not convergence in every
+SPIRE store.
 
-Then upgrade Cilium with ``encryption.ztunnel.spire.install.crds.enabled=false``
-and CRD registration enabled. If another installation owns the CRD, retain that
-ownership and arrange compatible schema upgrades with its owner instead. Do
-not delete a CRD to resolve an ownership or version mismatch: deletion removes
-all instances, including workload registration intent.
-
-Offline rendering against an existing CRD requires
-``--api-versions spire.spiffe.io/v1alpha1/ClusterStaticEntry``. This option only
-supplies rendering capabilities; it is not evidence that a cluster has the CRD.
-
-Bootstrap resources belong to this Helm release and use release-qualified
-names. Operator-created ServiceAccount resources remain owned by
+Operator-created ServiceAccount resources are owned by
 ``cilium-operator-ztunnel`` and are not Helm-managed. The controller watches
 classless resources and manages only SPIRE entry IDs prefixed with
 ``cilium.``. Set
 ``encryption.ztunnel.spire.install.server.controllerManager.entryIDPrefix``
-only to the intended ownership prefix, and preserve it across upgrades.
+only to the intended ownership prefix and preserve it across upgrades.
 The chart never enables ``entryIDPrefixCleanup``.
 On connected upgrades of chart-managed SCM, changes to its existing prefix are
 rejected until a separate registration migration establishes the new scope.
-Offline rendering and external SCM cannot establish that migration, so
-preserve their prefix explicitly.
+Offline rendering cannot establish that migration, so preserve the prefix
+explicitly.
 It does not adopt or garbage-collect existing direct-API registrations.
 Avoid sharing these classless resources between unrelated trust domains.
+
+Each v0.8.1 controller performs an initial reconciliation and periodic
+reconciliation after its default ten-second idle interval, in addition to
+watch-triggered work. Leader election is disabled so every server's
+local store is reconciled. Shared CSE status is informational, not a
+per-server acknowledgement: it does not prevent another controller from
+repairing its own missing or stale registration. Successful API reads are
+required before collection; an unavailable CSE or SPIRE entry listing must
+not be treated as an empty desired state.
 
 When RBAC or ServiceAccounts are managed externally, supply the equivalent
 permissions and accounts yourself. The server needs PSAT token reviews and
 pod/node reads, bundle ConfigMap access, and CRD get/list/watch plus status
 updates. The operator needs its existing ClusterStaticEntry producer
-permissions. No component needs Kubernetes API permission to read the root
+permissions and CRD get/create permission. The operator's existing general CRD
+RBAC already supplies get/create; HA does not add schema update or delete
+permission. No component needs Kubernetes API permission to read the root
 Secret; Kubernetes mounts it into the server.
 
 Migration and verification
@@ -323,8 +342,7 @@ operation, not a replica-count-only upgrade:
   On a connected upgrade, the chart reads only the existing StatefulSet's
   root reference and rejects an automatic root transition. It never reads
   Secret contents. Offline rendering cannot verify the previous root.
-* Install the CRD before switching the operator to CRD registration. Explicitly
-  migrate or retire corresponding old Entry API registrations; the controller
+* Explicitly migrate or retire corresponding old Entry API registrations; the controller
   deliberately leaves unprefixed entries alone. Other direct-API producers
   must not rely on writes reaching every independent server.
 * The PVC default applies at every replica count. Changing
@@ -340,11 +358,10 @@ operation, not a replica-count-only upgrade:
 * The chart neither generates nor reads the root Secret during rendering and
   does not automate root rotation. Root changes require explicit lifecycle
   planning; do not treat replacing Secret contents as a safe rotation procedure.
-* Before minimizing an existing bootstrap set, establish that the Cilium
-  identities have no other consumers, and prove fresh SPIRE-agent node
+* Before relying on HA's two bootstrap identities, establish that the Cilium
+  agent and Cilium operator identities registered by the single-server
+  installation have no other consumers, and prove fresh SPIRE-agent node
   attestation, fresh delegated issuance, renewal and cross-node mTLS.
-  Preserve the required bootstrap entries, workload ownership, the SCM prefix
-  and every independent store.
 
 Before relying on redundancy, verify registration entries on **each** server,
 agent attestation, and cross-node mTLS in an isolated test environment. Pod
@@ -359,16 +376,14 @@ External SPIRE
 --------------
 
 With ``encryption.ztunnel.spire.install.enabled=false``, the chart does not
-install servers, agents, controllers, or bootstrap registrations.
-``encryption.ztunnel.spire.useCRD=true`` still selects the operator's
-ClusterStaticEntry producer and its RBAC, and enables the CRD dependency.
-Explicitly set ``encryption.ztunnel.spire.install.crds.enabled=false`` when
-CRD installation is also managed externally. Existing CRDs are never adopted,
-updated, or deleted by Helm, regardless of this override.
+install servers, agents or controllers, and the operator uses the SPIRE Entry
+API backend. ``encryption.ztunnel.spire.ha.enabled=true`` is rejected in
+this mode: HA registration relies on the chart-managed SPIRE servers and their
+controller-manager sidecars.
 
-The external installation must provide a compatible controller, PSAT and
-bootstrap registration, delegated identity authorization, shared trust and
-appropriate routing. Existing ``encryption.ztunnel.extraEnv``, ``extraVolumes``
+The external installation must provide PSAT and bootstrap registration,
+delegated identity authorization, shared trust and appropriate routing.
+Existing ``encryption.ztunnel.extraEnv``, ``extraVolumes``
 and ``extraVolumeMounts`` wiring is retained. When moving to chart-managed
 SPIRE, remove manually supplied ``SPIRE_ENABLED``,
 ``SPIRE_ADMIN_ENDPOINT_SOCKET``, ``CONTAINER_RUNTIME_SOCK_PATH``,
@@ -412,7 +427,7 @@ This will:
 #. Remove the iptables rules from each pod's network namespace
 #. Notify ztunnel to stop processing traffic for those workloads
 
-When ``encryption.ztunnel.spire.useCRD=true``, each managed ``ClusterStaticEntry``
+When ``encryption.ztunnel.spire.ha.enabled=true``, each managed ``ClusterStaticEntry``
 has a ``spire.cilium.io/namespace`` label for namespace-scoped queries. Its
 ``spire.cilium.io/service-account`` annotation still holds the full
 ``namespace/serviceaccount`` identity. Only

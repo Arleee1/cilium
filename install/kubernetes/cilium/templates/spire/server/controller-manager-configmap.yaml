@@ -1,4 +1,4 @@
-{{- if and (eq (include "ztunnelSpireInstallEnabled" .) "true") .Values.encryption.ztunnel.spire.useCRD -}}
+{{- if and (eq (include "ztunnelSpireInstallEnabled" .) "true") .Values.encryption.ztunnel.spire.ha.enabled -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:

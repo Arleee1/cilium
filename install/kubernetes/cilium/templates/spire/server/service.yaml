@@ -22,7 +22,7 @@ metadata:
   {{- end }}
 spec:
   type: {{ .Values.encryption.ztunnel.spire.install.server.service.type }}
-  {{- if gt (int .Values.encryption.ztunnel.spire.install.server.replicas) 1 }}
+  {{- if gt (int64 (include "cilium.spire.replicas" .)) 1 }}
   sessionAffinity: ClientIP
   {{- end }}
   ports:

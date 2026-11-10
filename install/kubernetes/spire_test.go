@@ -6,7 +6,6 @@ package kubernetes_test
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"slices"
 	"strings"
@@ -17,7 +16,6 @@ import (
 	"helm.sh/helm/v4/pkg/chart/common"
 	chartutil "helm.sh/helm/v4/pkg/chart/common/util"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
-	chartdeps "helm.sh/helm/v4/pkg/chart/v2/util"
 	"helm.sh/helm/v4/pkg/engine"
 	"helm.sh/helm/v4/pkg/strvals"
 	appsv1 "k8s.io/api/apps/v1"
@@ -28,20 +26,17 @@ import (
 	crdvalidation "k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 )
 
 const (
-	managedSpireCRD = ztunnelSpireValues + "," + ztunnelSpireCRD + ",encryption.ztunnel.spire.install.enabled=true"
+	managedSpireCRD = ztunnelSpireValues + "," + ztunnelSpireHA + ",encryption.ztunnel.spire.install.enabled=true"
 	disposableSpire = "encryption.ztunnel.spire.install.server.dataStorage.enabled=false"
-	spireCRDPath    = "cilium/charts/spire-crds/crds/spire.spiffe.io_clusterstaticentries.yaml"
 	spireServerPath = "cilium/templates/spire/server/"
 )
 
 type spireRenderOptions struct {
 	upgrade    bool
-	hasCRD     bool
 	skipSchema bool
 	values     map[string]any
 	lookup     func(string, string, string, string) (map[string]any, error)
@@ -58,17 +53,12 @@ func renderSpireChart(t *testing.T, opts spireRenderOptions, overrides ...string
 	for _, override := range overrides {
 		require.NoError(t, strvals.ParseInto(override, values))
 	}
-	require.NoError(t, chartdeps.ProcessDependencies(chart, values))
-	caps := common.DefaultCapabilities.Copy()
-	if opts.hasCRD {
-		caps.APIVersions = append(caps.APIVersions, "spire.spiffe.io/v1alpha1/ClusterStaticEntry")
-	}
 	renderValues, err := chartutil.ToRenderValuesWithSchemaValidation(chart, values, common.ReleaseOptions{
 		Name:      "cilium",
 		Namespace: "kube-system",
 		IsInstall: !opts.upgrade,
 		IsUpgrade: opts.upgrade,
-	}, caps, opts.skipSchema)
+	}, common.DefaultCapabilities.Copy(), opts.skipSchema)
 	if err != nil {
 		return nil, err
 	}
@@ -76,14 +66,7 @@ func renderSpireChart(t *testing.T, opts spireRenderOptions, overrides ...string
 	if opts.lookup != nil {
 		renderer.CustomTemplateFuncs = template.FuncMap{"lookup": opts.lookup}
 	}
-	rendered, err := renderer.RenderWithContext(t.Context(), chart, renderValues)
-	if err != nil {
-		return nil, err
-	}
-	for _, crd := range chart.CRDObjects() {
-		rendered[crd.Filename] = string(crd.File.Data)
-	}
-	return rendered, nil
+	return renderer.RenderWithContext(t.Context(), chart, renderValues)
 }
 
 func spireManifest[T any](t *testing.T, rendered map[string]string, path string) T {
@@ -127,14 +110,15 @@ func TestSpireServerModes(t *testing.T) {
 	}{
 		{name: "legacy ztunnel", values: []string{ztunnelSpireValues, "encryption.ztunnel.spire.install.enabled=true"}, replicas: 1},
 		{name: "legacy ztunnel custom root", values: []string{ztunnelSpireValues, "encryption.ztunnel.spire.install.enabled=true,encryption.ztunnel.spire.install.server.ca.upstreamSecret=custom-root"}, replicas: 1, upstreamSecret: "custom-root"},
-		{name: "persistent CRD", values: []string{managedSpireCRD}, crd: true, replicas: 1},
-		{name: "two persistent servers", values: []string{managedSpireCRD, "encryption.ztunnel.spire.install.server.replicas=2"}, crd: true, replicas: 2, upstreamSecret: "spire-upstream-ca"},
-		{name: "three persistent servers", values: []string{managedSpireCRD, "encryption.ztunnel.spire.install.server.replicas=3"}, crd: true, replicas: 3, upstreamSecret: "spire-upstream-ca"},
-		{name: "disposable single server", values: []string{managedSpireCRD, disposableSpire}, crd: true, disposable: true, replicas: 1, upstreamSecret: "spire-upstream-ca"},
-		{name: "two disposable servers", values: []string{managedSpireCRD, disposableSpire, "encryption.ztunnel.spire.install.server.replicas=2"}, crd: true, disposable: true, replicas: 2, upstreamSecret: "spire-upstream-ca"},
-		{name: "single custom root", values: []string{managedSpireCRD, "encryption.ztunnel.spire.install.server.ca.upstreamSecret=custom-root"}, crd: true, replicas: 1, upstreamSecret: "custom-root"},
-		{name: "persistent custom root", values: []string{managedSpireCRD, "encryption.ztunnel.spire.install.server.replicas=2,encryption.ztunnel.spire.install.server.ca.upstreamSecret=custom-root"}, crd: true, replicas: 2, upstreamSecret: "custom-root"},
-		{name: "disposable custom root", values: []string{managedSpireCRD, disposableSpire, "encryption.ztunnel.spire.install.server.ca.upstreamSecret=custom-root"}, crd: true, disposable: true, replicas: 1, upstreamSecret: "custom-root"},
+		{name: "HA omitted replicas", values: []string{managedSpireCRD}, crd: true, replicas: 2, upstreamSecret: "spire-upstream-ca"},
+		{name: "single persistent server", values: []string{managedSpireCRD, "encryption.ztunnel.spire.ha.replicas=1"}, crd: true, replicas: 1},
+		{name: "two persistent servers", values: []string{managedSpireCRD, "encryption.ztunnel.spire.ha.replicas=2"}, crd: true, replicas: 2, upstreamSecret: "spire-upstream-ca"},
+		{name: "three persistent servers", values: []string{managedSpireCRD, "encryption.ztunnel.spire.ha.replicas=3"}, crd: true, replicas: 3, upstreamSecret: "spire-upstream-ca"},
+		{name: "disposable single server", values: []string{managedSpireCRD, disposableSpire, "encryption.ztunnel.spire.ha.replicas=1"}, crd: true, disposable: true, replicas: 1, upstreamSecret: "spire-upstream-ca"},
+		{name: "two disposable servers", values: []string{managedSpireCRD, disposableSpire, "encryption.ztunnel.spire.ha.replicas=2"}, crd: true, disposable: true, replicas: 2, upstreamSecret: "spire-upstream-ca"},
+		{name: "single custom root", values: []string{managedSpireCRD, "encryption.ztunnel.spire.ha.replicas=1,encryption.ztunnel.spire.install.server.ca.upstreamSecret=custom-root"}, crd: true, replicas: 1, upstreamSecret: "custom-root"},
+		{name: "persistent custom root", values: []string{managedSpireCRD, "encryption.ztunnel.spire.ha.replicas=2,encryption.ztunnel.spire.install.server.ca.upstreamSecret=custom-root"}, crd: true, replicas: 2, upstreamSecret: "custom-root"},
+		{name: "disposable custom root", values: []string{managedSpireCRD, disposableSpire, "encryption.ztunnel.spire.ha.replicas=1,encryption.ztunnel.spire.install.server.ca.upstreamSecret=custom-root"}, crd: true, disposable: true, replicas: 1, upstreamSecret: "custom-root"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			rendered, err := renderZtunnelSpire(t, tt.values...)
@@ -154,7 +138,6 @@ func TestSpireServerModes(t *testing.T) {
 			if tt.crd {
 				require.NotNil(t, socket.EmptyDir)
 				require.Nil(t, socket.HostPath)
-				require.NotEmpty(t, rendered[spireCRDPath])
 				require.Equal(t, int64(1000), *pod.SecurityContext.RunAsUser)
 				require.Equal(t, int64(1000), *pod.SecurityContext.FSGroup)
 				controller := spireContainer(t, pod, "spire-controller-manager")
@@ -177,8 +160,6 @@ func TestSpireServerModes(t *testing.T) {
 				require.NotEmpty(t, sts.Spec.Template.Annotations["checksum/spire-controller-config"])
 			} else {
 				require.Equal(t, "/var/run/spire-server/sockets", socket.HostPath.Path)
-				require.Empty(t, rendered[spireCRDPath])
-				require.Empty(t, strings.TrimSpace(rendered[spireServerPath+"clusterstaticentries.yaml"]))
 				require.Empty(t, strings.TrimSpace(rendered[spireServerPath+"controller-manager-configmap.yaml"]))
 				init := spireContainer(t, pod, "cilium-init")
 				require.Contains(t, init.Command[2], "Ensuring cilium-agent entry")
@@ -240,7 +221,7 @@ func TestSpireServerModes(t *testing.T) {
 func TestSpireMultiServerServiceTypes(t *testing.T) {
 	for _, serviceType := range []corev1.ServiceType{corev1.ServiceTypeClusterIP, corev1.ServiceTypeNodePort, corev1.ServiceTypeLoadBalancer} {
 		t.Run(string(serviceType), func(t *testing.T) {
-			rendered, err := renderZtunnelSpire(t, managedSpireCRD, "encryption.ztunnel.spire.install.server.replicas=2",
+			rendered, err := renderZtunnelSpire(t, managedSpireCRD, "encryption.ztunnel.spire.ha.replicas=2",
 				"encryption.ztunnel.spire.install.server.service.type="+string(serviceType))
 			require.NoError(t, err)
 			sts := spireManifest[appsv1.StatefulSet](t, rendered, spireServerPath+"statefulset.yaml")
@@ -268,7 +249,10 @@ func TestSpireBootstrapSchemaAndOverrides(t *testing.T) {
 		"encryption.ztunnel.spire.install.server.securityContext.runAsUser=2000,encryption.ztunnel.spire.install.server.podSecurityContext.fsGroup=2000,commonLabels.team=networking,encryption.ztunnel.spire.annotations.owner=platform")
 	require.NoError(t, err)
 	require.Empty(t, strings.TrimSpace(rendered["cilium/templates/spire/namespace.yaml"]))
-	crd := spireManifest[apiextensionsv1.CustomResourceDefinition](t, rendered, spireCRDPath)
+	crdData, err := os.ReadFile("../../operator/pkg/ztunnel/spire/crds/spire.spiffe.io_clusterstaticentries.yaml")
+	require.NoError(t, err)
+	var crd apiextensionsv1.CustomResourceDefinition
+	require.NoError(t, yaml.UnmarshalStrict(crdData, &crd))
 	require.Equal(t, "clusterstaticentries.spire.spiffe.io", crd.Name)
 	require.Equal(t, apiextensionsv1.ClusterScoped, crd.Spec.Scope)
 	require.Len(t, crd.Spec.Versions, 1)
@@ -281,29 +265,16 @@ func TestSpireBootstrapSchemaAndOverrides(t *testing.T) {
 
 	agentID := "spiffe://workload.test/ns/identity-system/sa/agent-custom"
 	entries := map[string]*unstructured.Unstructured{}
-	decoder := k8syaml.NewYAMLOrJSONDecoder(strings.NewReader(rendered[spireServerPath+"clusterstaticentries.yaml"]), 4096)
-	for {
-		entry := &unstructured.Unstructured{}
-		err := decoder.Decode(&entry.Object)
-		if err == io.EOF {
-			break
-		}
-		require.NoError(t, err)
-		if len(entry.Object) == 0 {
-			continue
-		}
+	for _, entry := range spireBootstrapEntries(t, rendered) {
 		require.Equal(t, "ClusterStaticEntry", entry.GetKind())
 		require.Empty(t, entry.GetNamespace())
-		require.Equal(t, "Helm", entry.GetLabels()["app.kubernetes.io/managed-by"])
-		require.Equal(t, "networking", entry.GetLabels()["team"])
-		require.Equal(t, "platform", entry.GetAnnotations()["owner"])
 		require.Empty(t, crdvalidation.ValidateCustomResource(field.NewPath("entry"), entry.Object, validator))
 		id, _, err := unstructured.NestedString(entry.Object, "spec", "spiffeID")
 		require.NoError(t, err)
 		entries[id] = entry
 	}
-	require.Len(t, entries, 4)
-	for id, account := range map[string]string{"cilium-agent": "cilium-custom", "cilium-operator": "operator-custom", "ztunnel": "ztunnel-custom"} {
+	require.Len(t, entries, 2)
+	for id, account := range map[string]string{"ztunnel": "ztunnel-custom"} {
 		entry := entries["spiffe://workload.test/"+id]
 		require.NotNil(t, entry)
 		parent, _, err := unstructured.NestedString(entry.Object, "spec", "parentID")
@@ -392,29 +363,23 @@ func TestSpireBootstrapSchemaAndOverrides(t *testing.T) {
 
 func TestSpireInstallationOwnership(t *testing.T) {
 	for _, tt := range []struct {
-		values  []string
-		wantCRD bool
+		values []string
 	}{
 		{},
 		{values: []string{ztunnelSpireValues}},
-		{values: []string{ztunnelSpireValues, ztunnelSpireCRD, "encryption.ztunnel.spire.install.crds.enabled=false,encryption.ztunnel.spire.install.server.replicas=3"}},
-		{values: []string{ztunnelSpireValues, ztunnelSpireCRD}, wantCRD: true},
-		{values: []string{"encryption.ztunnel.spire.install.crds.enabled=true"}, wantCRD: true},
 	} {
 		rendered, err := renderZtunnelSpire(t, tt.values...)
 		require.NoError(t, err)
-		require.Equal(t, tt.wantCRD, strings.TrimSpace(rendered[spireCRDPath]) != "")
 		for path, manifest := range rendered {
 			if strings.HasPrefix(path, "cilium/templates/spire/") {
 				require.Empty(t, strings.TrimSpace(manifest), path)
 			}
 		}
 	}
-	for _, opts := range []spireRenderOptions{{hasCRD: true}, {upgrade: true, hasCRD: true}} {
-		rendered, err := renderSpireChart(t, opts, managedSpireCRD, "encryption.ztunnel.spire.install.crds.enabled=false")
+	for _, opts := range []spireRenderOptions{{}, {upgrade: true}} {
+		rendered, err := renderSpireChart(t, opts, managedSpireCRD)
 		require.NoError(t, err)
-		require.Empty(t, rendered[spireCRDPath])
-		require.NotEmpty(t, rendered[spireServerPath+"clusterstaticentries.yaml"])
+		require.Len(t, spireBootstrapEntries(t, rendered), 2)
 	}
 	for _, override := range []string{"rbac.create=false", "encryption.ztunnel.spire.install.server.serviceAccount.create=false"} {
 		rendered, err := renderZtunnelSpire(t, managedSpireCRD, override)
@@ -423,7 +388,7 @@ func TestSpireInstallationOwnership(t *testing.T) {
 			require.Empty(t, strings.TrimSpace(rendered[spireServerPath+name]))
 		}
 	}
-	for _, mode := range []string{disposableSpire, "encryption.ztunnel.spire.install.server.replicas=2"} {
+	for _, mode := range []string{disposableSpire, "encryption.ztunnel.spire.ha.replicas=2"} {
 		rendered, err := renderZtunnelSpire(t, managedSpireCRD, mode, "encryption.ztunnel.spire.annotations.owner=platform")
 		require.NoError(t, err)
 		namespace := spireManifest[corev1.Namespace](t, rendered, "cilium/templates/spire/namespace.yaml")
@@ -459,10 +424,9 @@ func TestSpireExternalWiring(t *testing.T) {
 			},
 		},
 	}
-	rendered, err := renderSpireChart(t, spireRenderOptions{values: values}, ztunnelSpireValues, ztunnelSpireCRD,
-		"encryption.ztunnel.spire.trustDomain=external.test,encryption.ztunnel.spire.install.crds.enabled=false")
+	rendered, err := renderSpireChart(t, spireRenderOptions{values: values}, ztunnelSpireValues,
+		"encryption.ztunnel.spire.trustDomain=external.test")
 	require.NoError(t, err)
-	require.Empty(t, rendered[spireCRDPath])
 	ztunnel := spireManifest[appsv1.DaemonSet](t, rendered, "cilium/templates/ztunnel/daemonset.yaml")
 	pod := ztunnel.Spec.Template.Spec
 	container := spireContainer(t, pod, "istio-proxy")
@@ -495,19 +459,16 @@ func TestSpireInvalidConfigurations(t *testing.T) {
 		override string
 		error    string
 	}{
-		{"zero replicas", "encryption.ztunnel.spire.install.server.replicas=0", "replicas"},
-		{"negative replicas", "encryption.ztunnel.spire.install.server.replicas=-1", "replicas"},
-		{"fractional replicas", "encryption.ztunnel.spire.install.server.replicas=1.5", "replicas"},
-		{"boolean replicas", "encryption.ztunnel.spire.install.server.replicas=true", "replicas"},
-		{"invalid replicas", "encryption.ztunnel.spire.install.server.replicas=many", "replicas"},
-		{"overflow replicas", "encryption.ztunnel.spire.install.server.replicas=2147483648", "replicas"},
-		{"Entry API replicas", "encryption.ztunnel.spire.useCRD=false", "Multiple SPIRE servers require encryption.ztunnel.spire.useCRD=true"},
+		{"zero replicas", "encryption.ztunnel.spire.ha.replicas=0", "replicas"},
+		{"negative replicas", "encryption.ztunnel.spire.ha.replicas=-1", "replicas"},
+		{"fractional replicas", "encryption.ztunnel.spire.ha.replicas=1.5", "replicas"},
+		{"boolean replicas", "encryption.ztunnel.spire.ha.replicas=true", "replicas"},
+		{"invalid replicas", "encryption.ztunnel.spire.ha.replicas=many", "replicas"},
+		{"overflow replicas", "encryption.ztunnel.spire.ha.replicas=2147483648", "replicas"},
 		{"invalid root name", "encryption.ztunnel.spire.install.server.ca.upstreamSecret=bad_name", "upstreamSecret"},
 		{"invalid root type", "encryption.ztunnel.spire.install.server.ca.upstreamSecret=true", "upstreamSecret"},
-		{"invalid CRD override", "encryption.ztunnel.spire.install.crds.enabled=auto", "/crds/enabled"},
 		{"ExternalName routing", "encryption.ztunnel.spire.install.server.service.type=ExternalName", "service.type to be ClusterIP, NodePort or LoadBalancer"},
 		{"server override", "encryption.ztunnel.spire.serverAddress=other.example:8081", "leave encryption.ztunnel.spire.serverAddress unset"},
-		{"missing CRD", "encryption.ztunnel.spire.install.crds.enabled=false", "requires the ClusterStaticEntry CRD"},
 		{"relative socket", "encryption.ztunnel.spire.adminSocketPath=relative/admin.sock", "clean absolute socket path"},
 		{"host root mount", "encryption.ztunnel.spire.adminSocketPath=/admin.sock", "non-root directory"},
 		{"shared socket", "encryption.ztunnel.spire.agentSocketPath=/run/spire/sockets/admin.sock", "must be different"},
@@ -516,20 +477,20 @@ func TestSpireInvalidConfigurations(t *testing.T) {
 		{"duplicate volume", "encryption.ztunnel.extraVolumes[0].name=spire-agent-socket", "Remove the spire-agent-socket"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := renderZtunnelSpire(t, managedSpireCRD, "encryption.ztunnel.spire.install.server.replicas=2", tt.override)
+			_, err := renderZtunnelSpire(t, managedSpireCRD, "encryption.ztunnel.spire.ha.replicas=2", tt.override)
 			require.ErrorContains(t, err, tt.error)
 		})
 	}
 	_, err := renderSpireChart(t, spireRenderOptions{upgrade: true}, managedSpireCRD)
-	require.ErrorContains(t, err, "Install the bundled spire-crds chart before upgrading")
+	require.NoError(t, err, "HA startup installs a missing CRD during an upgrade")
 	for _, value := range []any{"2", 1.5, false, 0, -1, 2147483648} {
 		t.Run("schema", func(t *testing.T) {
-			values := map[string]any{"encryption": map[string]any{"ztunnel": map[string]any{"spire": map[string]any{"install": map[string]any{"server": map[string]any{"replicas": value}}}}}}
+			values := map[string]any{"encryption": map[string]any{"ztunnel": map[string]any{"spire": map[string]any{"ha": map[string]any{"replicas": value}}}}}
 			_, err := renderSpireChart(t, spireRenderOptions{values: values}, managedSpireCRD)
 			require.ErrorContains(t, err, "replicas")
 		})
 		t.Run("without schema", func(t *testing.T) {
-			values := map[string]any{"encryption": map[string]any{"ztunnel": map[string]any{"spire": map[string]any{"install": map[string]any{"server": map[string]any{"replicas": value}}}}}}
+			values := map[string]any{"encryption": map[string]any{"ztunnel": map[string]any{"spire": map[string]any{"ha": map[string]any{"replicas": value}}}}}
 			_, err := renderSpireChart(t, spireRenderOptions{values: values, skipSchema: true}, managedSpireCRD)
 			require.ErrorContains(t, err, "replicas must be an integer")
 		})
@@ -542,7 +503,6 @@ func TestSpireHAExampleAndRollout(t *testing.T) {
 	values := map[string]any{}
 	require.NoError(t, yaml.UnmarshalStrict(data, &values))
 	for _, path := range [][]string{
-		{"encryption", "ztunnel", "spire", "install", "crds"},
 		{"encryption", "ztunnel", "spire", "install", "server", "dataStorage"},
 		{"encryption", "ztunnel", "spire", "install", "server", "ca"},
 	} {
@@ -556,7 +516,6 @@ func TestSpireHAExampleAndRollout(t *testing.T) {
 	require.Equal(t, int32(2), *sts.Spec.Replicas)
 	require.Len(t, sts.Spec.VolumeClaimTemplates, 1)
 	require.Equal(t, "spire-upstream-ca", spireVolume(t, sts.Spec.Template.Spec, "spire-upstream-ca").Secret.SecretName)
-	require.NotEmpty(t, rendered[spireCRDPath])
 	changed, err := renderSpireChart(t, spireRenderOptions{values: values},
 		"encryption.ztunnel.spire.trustDomain=changed.example,encryption.ztunnel.spire.install.server.controllerManager.image.override=registry.example/controller:custom",
 		"encryption.ztunnel.spire.install.server.controllerManager.resources.requests.cpu=150m,encryption.ztunnel.spire.install.server.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].weight=100,encryption.ztunnel.spire.install.server.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].podAffinityTerm.topologyKey=kubernetes.io/hostname")
@@ -576,9 +535,9 @@ func TestSpireHAExampleAndRollout(t *testing.T) {
 
 func TestSpirePersistentScale(t *testing.T) {
 	const storage = "encryption.ztunnel.spire.install.server.dataStorage.storageClass=managed-csi,encryption.ztunnel.spire.install.server.dataStorage.size=2Gi"
-	before, err := renderZtunnelSpire(t, managedSpireCRD, storage, "encryption.ztunnel.spire.install.server.replicas=2")
+	before, err := renderZtunnelSpire(t, managedSpireCRD, storage, "encryption.ztunnel.spire.ha.replicas=2")
 	require.NoError(t, err)
-	after, err := renderZtunnelSpire(t, managedSpireCRD, storage, "encryption.ztunnel.spire.install.server.replicas=3")
+	after, err := renderZtunnelSpire(t, managedSpireCRD, storage, "encryption.ztunnel.spire.ha.replicas=3")
 	require.NoError(t, err)
 	first := spireManifest[appsv1.StatefulSet](t, before, spireServerPath+"statefulset.yaml")
 	second := spireManifest[appsv1.StatefulSet](t, after, spireServerPath+"statefulset.yaml")
@@ -621,8 +580,8 @@ func TestSpireUpgradeTrust(t *testing.T) {
 				lookups++
 				return map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"volumes": volumes}}}}, nil
 			}
-			_, err := renderSpireChart(t, spireRenderOptions{upgrade: true, hasCRD: true, lookup: lookup},
-				managedSpireCRD, fmt.Sprintf("encryption.ztunnel.spire.install.server.replicas=%d,encryption.ztunnel.spire.install.server.ca.upstreamSecret=%s", tt.replicas, tt.override))
+			_, err := renderSpireChart(t, spireRenderOptions{upgrade: true, lookup: lookup},
+				managedSpireCRD, fmt.Sprintf("encryption.ztunnel.spire.ha.replicas=%d,encryption.ztunnel.spire.install.server.ca.upstreamSecret=%s", tt.replicas, tt.override))
 			if tt.wantError {
 				require.ErrorContains(t, err, "Changing the automatic SPIRE upstream root")
 			} else {
@@ -633,7 +592,6 @@ func TestSpireUpgradeTrust(t *testing.T) {
 	}
 	_, err := renderSpireChart(t, spireRenderOptions{
 		upgrade: true,
-		hasCRD:  true,
 		lookup: func(apiVersion, kind, namespace, name string) (map[string]any, error) {
 			if apiVersion == "apps/v1" && kind == "StatefulSet" {
 				return nil, errors.New("cannot read existing SPIRE StatefulSet")

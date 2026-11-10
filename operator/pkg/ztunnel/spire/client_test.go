@@ -4,6 +4,7 @@
 package spire
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/cilium/hive"
@@ -11,6 +12,9 @@ import (
 	"github.com/cilium/hive/hivetest"
 	"github.com/spiffe/spire-api-sdk/proto/spire/api/types"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/rest"
 
 	ztunnel "github.com/cilium/cilium/operator/pkg/ztunnel/config"
@@ -48,7 +52,10 @@ func TestClientBackendWiring(t *testing.T) {
 			)
 			h.Viper().Set("ztunnel-ca-type", string(tt.caType))
 			h.Viper().Set("enable-ztunnel", tt.ztunnel)
-			h.Viper().Set("enable-ztunnel-spiffeid-crd", tt.crd)
+			h.Viper().Set("mesh-auth-spire-ha", tt.crd)
+			if tt.crd {
+				h.Viper().Set("mesh-auth-spire-bootstrap-entries", testBootstrapConfig(t, "test.cilium").BootstrapEntries)
+			}
 			h.Viper().Set("mesh-auth-spiffe-trust-domain", "test.cilium")
 			err := h.Populate(log)
 			if tt.wantErr {
@@ -74,6 +81,9 @@ func TestClientBackendWiring(t *testing.T) {
 				require.True(t, ok)
 				require.Equal(t, "test.cilium", crd.trustDomain)
 				entryCfg = crd.entryCfg
+				crd.client = dynamicfake.NewSimpleDynamicClient(runtime.NewScheme()).Resource(clusterStaticEntryGVR)
+				_, err := crd.crds.Create(t.Context(), establishedCRD(t), metav1.CreateOptions{})
+				require.NoError(t, err)
 				require.NoError(t, h.Start(log, t.Context()))
 				select {
 				case <-registration.Initialized():
@@ -91,7 +101,11 @@ func TestClientBackendWiring(t *testing.T) {
 				require.Equal(t, wantCfg, direct.cfg)
 				entryCfg = direct.entryCfg
 			}
-			require.Equal(t, DefaultSpireEntryConfig().entry("test.cilium", "shop/checkout"), entryCfg.entry("test.cilium", "shop/checkout"))
+			want := DefaultSpireEntryConfig()
+			if tt.crd {
+				want.ParentID = "/ns/cilium-spire/sa/spire-agent"
+			}
+			require.Equal(t, want.entry("test.cilium", "shop/checkout"), entryCfg.entry("test.cilium", "shop/checkout"))
 		})
 	}
 }
@@ -120,8 +134,7 @@ func (c clientsetWithRestConfig) RestConfig() *rest.Config {
 func TestCRDClientConstructionErrors(t *testing.T) {
 	log := hivetest.Logger(t)
 	fake, cs := k8sClient.NewFakeClientset(log)
-	cfg := defaultClientConfig
-	cfg.UseCRD = true
+	cfg := testBootstrapConfig(t, "spiffe.cilium")
 	p := params{
 		Logger: log, Lifecycle: &cell.DefaultLifecycle{},
 		ClientConfig: cfg, EntryConfig: DefaultSpireEntryConfig(),
@@ -144,4 +157,58 @@ func TestCRDClientConstructionErrors(t *testing.T) {
 	p.ClientConfig.SpiffeTrustDomain = "invalid/domain"
 	_, err = NewClient(p)
 	require.ErrorContains(t, err, "invalid SPIRE CRD trust domain")
+}
+
+func TestCRDClientAliasParentEntries(t *testing.T) {
+	log := hivetest.Logger(t)
+	_, cs := k8sClient.NewFakeClientset(log)
+	var registration SpireClient
+	h := hive.New(
+		Cell,
+		cell.Config(ztunnel.DefaultConfig),
+		cell.Provide(func() client.Clientset { return cs }),
+		cell.Invoke(func(c SpireClient) { registration = c }),
+	)
+	bootstrap := strings.NewReplacer(
+		"/ns/cilium-spire/sa/spire-agent", "/ns/identity-system/sa/agent-custom",
+		"agent_ns:cilium-spire", "agent_ns:identity-system",
+		"agent_sa:spire-agent", "agent_sa:agent-custom",
+	).Replace(testBootstrapConfig(t, "spiffe.cilium").BootstrapEntries)
+	h.Viper().Set("enable-ztunnel", true)
+	h.Viper().Set("ztunnel-ca-type", "spire")
+	h.Viper().Set("mesh-auth-spire-ha", true)
+	h.Viper().Set("mesh-auth-spire-bootstrap-entries", bootstrap)
+	h.Viper().Set("mesh-auth-spiffe-trust-domain", "spiffe.cilium")
+	require.NoError(t, h.Populate(log))
+	crd := registration.(*CRDClient)
+	for _, namespace := range []string{"shop", "payments"} {
+		for _, account := range []string{"default", "app", "unused"} {
+			obj, err := crd.buildClusterStaticEntry(namespace + "/" + account)
+			require.NoError(t, err)
+			require.Equal(t, "ztunnel-"+namespace+"."+account, obj.GetName())
+			require.Equal(t, map[string]any{
+				"spiffeID":  "spiffe://spiffe.cilium/ns/" + namespace + "/sa/" + account,
+				"parentID":  "spiffe://spiffe.cilium/ns/identity-system/sa/agent-custom",
+				"selectors": []any{"k8s:ns:" + namespace, "k8s:sa:" + account},
+			}, obj.Object["spec"], "workload parents follow the configured agent alias")
+			require.Equal(t, crdManagedByValue, obj.GetLabels()[crdManagedByLabel])
+			require.Equal(t, namespace, obj.GetLabels()[crdNamespaceLabel])
+			require.Equal(t, namespace+"/"+account, obj.GetAnnotations()[crdIDAnnotation])
+		}
+	}
+	require.Equal(t, "/ztunnel", DefaultSpireEntryConfig().ParentID, "HA parents must not mutate the Entry API defaults")
+}
+
+func TestCRDClientBootstrapEntriesRequireHA(t *testing.T) {
+	log := hivetest.Logger(t)
+	_, cs := k8sClient.NewFakeClientset(log)
+	cfg := defaultClientConfig
+	cfg.BootstrapEntries = testBootstrapConfig(t, "spiffe.cilium").BootstrapEntries
+	registration, err := NewClient(params{
+		Logger: log, K8sClient: cs, Lifecycle: &cell.DefaultLifecycle{},
+		ClientConfig: cfg, EntryConfig: DefaultSpireEntryConfig(),
+		ZtunnelConfig: ztunnel.Config{EnableZTunnel: true, CAType: ztunnel.CATypeSpire},
+	})
+	require.ErrorContains(t, err, "require mesh-auth-spire-ha")
+	require.Nil(t, registration)
 }

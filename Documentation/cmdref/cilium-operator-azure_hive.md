@@ -121,6 +121,8 @@ cilium-operator-azure hive [flags]
       --max-connected-clusters uint32                              Maximum number of clusters to be connected in a clustermesh. Increasing this value will reduce the maximum number of identities available. Valid configurations are [255, 511]. (default 255)
       --mesh-auth-spiffe-trust-domain string                       The trust domain for the SPIFFE identity. (default "spiffe.cilium")
       --mesh-auth-spire-agent-socket string                        The path for the SPIRE admin agent Unix socket. (default "/run/spire/sockets/agent/agent.sock")
+      --mesh-auth-spire-bootstrap-entries string                   JSON array containing the two required bootstrap entries (name and spec): the SPIRE agent node alias and ztunnel. Required with mesh-auth-spire-ha.
+      --mesh-auth-spire-ha[=true|false]                            Install the SPIRE ClusterStaticEntry CRD and required bootstrap entries on elected-leader startup, then register enrolled ServiceAccounts using static entries (requires ztunnel with the SPIRE CA).
       --mesh-auth-spire-server-address string                      SPIRE server endpoint. (default "spire-server.spire.svc:8081")
       --mesh-auth-spire-server-connection-timeout duration         SPIRE server connection timeout. (default 10s)
       --metrics-sampling-interval duration                         Set the internal metrics sampling interval (default 5m0s)

@@ -111,7 +111,7 @@ rules:
   - get
   - list
   - watch
-{{- if and (eq (include "ztunnelSpireEnabled" .) "true") .Values.encryption.ztunnel.spire.useCRD }}
+{{- if .Values.encryption.ztunnel.spire.ha.enabled }}
 - apiGroups:
   - spire.spiffe.io
   resources:

@@ -1227,7 +1227,7 @@
    * - :spelling:ignore:`encryption.ztunnel`
      - ztunnel encryption configuration. ztunnel is Istio's purpose-built, per-node proxy for handling L4 traffic in ambient mesh mode. These settings only apply when encryption.type is set to "ztunnel".
      - object
-     - ``{"affinity":{},"annotations":{},"ca":{"type":"internal"},"caAddress":"https://localhost:15012","extraEnv":[],"extraVolumeMounts":[],"extraVolumes":[],"healthPort":15021,"image":{"digest":"sha256:f712b1b809b9888b410629bd6b4c36f5e91978771de8991d82d8792840f477d5","override":null,"pullPolicy":"Always","repository":"quay.io/cilium/ztunnel","tag":"v1.1.0","useDigest":true},"minReadySeconds":0,"nodeSelector":{"kubernetes.io/os":"linux"},"podAnnotations":{},"podLabels":{},"priorityClassName":null,"readinessProbe":{"failureThreshold":3,"initialDelaySeconds":0,"periodSeconds":10},"resources":{"requests":{"cpu":"200m","memory":"512Mi"}},"secrets":{"bootstrapRootCert":null},"spire":{"adminSocketPath":"/run/spire/sockets/admin.sock","agentSocketPath":"/run/spire/sockets/agent/agent.sock","annotations":{},"bootstrapProfile":"legacy","connectionTimeout":"30s","containerRuntimeSocketPath":"/run/containerd/containerd.sock","install":{"agent":{"affinity":{},"annotations":{},"image":{"digest":"sha256:ab3a8ce70435374cc5d84c81eabf0278dc046ddbc0a736d59694ba9e5975b1b6","override":null,"pullPolicy":"Always","repository":"ghcr.io/spiffe/spire-agent","tag":"1.16.0","useDigest":true},"labels":{},"nodeSelector":{},"podSecurityContext":{},"priorityClassName":"","resources":{},"securityContext":{},"serviceAccount":{"create":true,"name":"spire-agent"},"skipKubeletVerification":true,"tolerations":[{"effect":"NoSchedule","key":"node.kubernetes.io/not-ready"},{"effect":"NoSchedule","key":"node-role.kubernetes.io/master"},{"effect":"NoSchedule","key":"node-role.kubernetes.io/control-plane"},{"key":"node-role.kubernetes.io/etcd","operator":"Exists"},{"effect":"NoSchedule","key":"node.cloudprovider.kubernetes.io/uninitialized","value":"true"},{"key":"CriticalAddonsOnly","operator":"Exists"}]},"crds":{},"enabled":true,"existingNamespace":false,"initImage":{"digest":"sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4","override":null,"pullPolicy":"Always","repository":"docker.io/library/busybox","tag":"1.38.0","useDigest":true},"namespace":"cilium-spire","server":{"affinity":{},"annotations":{},"ca":{"keyType":"rsa-4096","subject":{"commonName":"Cilium SPIRE CA","country":"US","organization":"SPIRE"},"upstreamSecret":""},"controllerManager":{"entryIDPrefix":"cilium","image":{"digest":"sha256:4d2e7d0f46535190a0fb6b276db44b8b3fd9376b9f42e58c643ba407a3e5e15e","override":null,"pullPolicy":"Always","repository":"ghcr.io/spiffe/spire-controller-manager","tag":"0.8.1","useDigest":true},"resources":{}},"dataStorage":{"accessMode":"ReadWriteOnce","enabled":true,"size":"1Gi","storageClass":null},"image":{"digest":"sha256:ff546f4c62dafc479a0cd79eae9a7b6df2975754d75efd31706098e0d7548837","override":null,"pullPolicy":"Always","repository":"ghcr.io/spiffe/spire-server","tag":"1.16.0","useDigest":true},"initContainers":[],"labels":{},"nodeSelector":{},"podSecurityContext":{},"priorityClassName":"","replicas":1,"resources":{},"securityContext":{},"service":{"annotations":{},"labels":{},"type":"ClusterIP"},"serviceAccount":{"create":true,"name":"spire-server"},"tolerations":[]}},"serverAddress":null,"trustDomain":"spiffe.cilium","useCRD":false},"terminationGracePeriodSeconds":30,"tolerations":[{"effect":"NoSchedule","operator":"Exists"},{"key":"CriticalAddonsOnly","operator":"Exists"},{"effect":"NoExecute","operator":"Exists"}],"updateStrategy":{"rollingUpdate":{"maxSurge":1,"maxUnavailable":0},"type":"RollingUpdate"}}``
+     - ``{"affinity":{},"annotations":{},"ca":{"type":"internal"},"caAddress":"https://localhost:15012","extraEnv":[],"extraVolumeMounts":[],"extraVolumes":[],"healthPort":15021,"image":{"digest":"sha256:f712b1b809b9888b410629bd6b4c36f5e91978771de8991d82d8792840f477d5","override":null,"pullPolicy":"Always","repository":"quay.io/cilium/ztunnel","tag":"v1.1.0","useDigest":true},"minReadySeconds":0,"nodeSelector":{"kubernetes.io/os":"linux"},"podAnnotations":{},"podLabels":{},"priorityClassName":null,"readinessProbe":{"failureThreshold":3,"initialDelaySeconds":0,"periodSeconds":10},"resources":{"requests":{"cpu":"200m","memory":"512Mi"}},"secrets":{"bootstrapRootCert":null},"spire":{"adminSocketPath":"/run/spire/sockets/admin.sock","agentSocketPath":"/run/spire/sockets/agent/agent.sock","annotations":{},"connectionTimeout":"30s","containerRuntimeSocketPath":"/run/containerd/containerd.sock","ha":{"enabled":false},"install":{"agent":{"affinity":{},"annotations":{},"image":{"digest":"sha256:ab3a8ce70435374cc5d84c81eabf0278dc046ddbc0a736d59694ba9e5975b1b6","override":null,"pullPolicy":"Always","repository":"ghcr.io/spiffe/spire-agent","tag":"1.16.0","useDigest":true},"labels":{},"nodeSelector":{},"podSecurityContext":{},"priorityClassName":"","resources":{},"securityContext":{},"serviceAccount":{"create":true,"name":"spire-agent"},"skipKubeletVerification":true,"tolerations":[{"effect":"NoSchedule","key":"node.kubernetes.io/not-ready"},{"effect":"NoSchedule","key":"node-role.kubernetes.io/master"},{"effect":"NoSchedule","key":"node-role.kubernetes.io/control-plane"},{"key":"node-role.kubernetes.io/etcd","operator":"Exists"},{"effect":"NoSchedule","key":"node.cloudprovider.kubernetes.io/uninitialized","value":"true"},{"key":"CriticalAddonsOnly","operator":"Exists"}]},"enabled":true,"existingNamespace":false,"initImage":{"digest":"sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4","override":null,"pullPolicy":"Always","repository":"docker.io/library/busybox","tag":"1.38.0","useDigest":true},"namespace":"cilium-spire","server":{"affinity":{},"annotations":{},"ca":{"keyType":"rsa-4096","subject":{"commonName":"Cilium SPIRE CA","country":"US","organization":"SPIRE"},"upstreamSecret":""},"controllerManager":{"entryIDPrefix":"cilium","image":{"digest":"sha256:4d2e7d0f46535190a0fb6b276db44b8b3fd9376b9f42e58c643ba407a3e5e15e","override":null,"pullPolicy":"Always","repository":"ghcr.io/spiffe/spire-controller-manager","tag":"0.8.1","useDigest":true},"resources":{}},"dataStorage":{"accessMode":"ReadWriteOnce","enabled":true,"size":"1Gi","storageClass":null},"image":{"digest":"sha256:ff546f4c62dafc479a0cd79eae9a7b6df2975754d75efd31706098e0d7548837","override":null,"pullPolicy":"Always","repository":"ghcr.io/spiffe/spire-server","tag":"1.16.0","useDigest":true},"initContainers":[],"labels":{},"nodeSelector":{},"podSecurityContext":{},"priorityClassName":"","resources":{},"securityContext":{},"service":{"annotations":{},"labels":{},"type":"ClusterIP"},"serviceAccount":{"create":true,"name":"spire-server"},"tolerations":[]}},"serverAddress":null,"trustDomain":"spiffe.cilium"},"terminationGracePeriodSeconds":30,"tolerations":[{"effect":"NoSchedule","operator":"Exists"},{"key":"CriticalAddonsOnly","operator":"Exists"},{"effect":"NoExecute","operator":"Exists"}],"updateStrategy":{"rollingUpdate":{"maxSurge":1,"maxUnavailable":0},"type":"RollingUpdate"}}``
    * - :spelling:ignore:`encryption.ztunnel.affinity`
      - Affinity for ztunnel pods.
      - object
@@ -1316,10 +1316,6 @@
      - Annotations to be added to all top-level spire objects (resources under templates/spire)
      - object
      - ``{}``
-   * - :spelling:ignore:`encryption.ztunnel.spire.bootstrapProfile`
-     - Bootstrap identity consumers. "legacy" retains the Cilium agent and operator identities. "ztunnel" requires useCRD and supplies only the SPIRE agent node alias and ztunnel; select it only when no other consumer needs the Cilium identities. Shared socket and authorization settings are retained so bootstrap selection alone does not roll unrelated pods. External SPIRE must supply the equivalent bootstrap and authorization.
-     - string
-     - ``"legacy"``
    * - :spelling:ignore:`encryption.ztunnel.spire.connectionTimeout`
      - SPIRE connection timeout
      - string
@@ -1328,6 +1324,14 @@
      - Node-local containerd CRI socket used by ztunnel for delegated PID attestation with chart-managed SPIRE. Mounted read-only into ztunnel; access to this socket still grants privileged container-runtime access. External SPIRE installations retain their own extraEnv/volume wiring.
      - string
      - ``"/run/containerd/containerd.sock"``
+   * - :spelling:ignore:`encryption.ztunnel.spire.ha`
+     - Operator-owned static registration for independent SPIRE stores. Requires ztunnel with the SPIRE CA, an enabled Cilium operator and the chart-managed SPIRE installation (install.enabled=true). The elected leader installs the CSE CRD and ensures exactly the agent node alias and ztunnel before producing namespace/ServiceAccount entries. encryption.ztunnel.spire.ha.replicas optionally selects the paired server/SCM count (default two when enabled, integer 1..2147483647). Omit replicas when HA is disabled.
+     - object
+     - ``{"enabled":false}``
+   * - :spelling:ignore:`encryption.ztunnel.spire.ha.enabled`
+     - Enable the HA/static registration feature. Non-HA behavior is unchanged.
+     - bool
+     - ``false``
    * - :spelling:ignore:`encryption.ztunnel.spire.install.agent.affinity`
      - SPIRE agent affinity configuration
      - object
@@ -1376,10 +1380,6 @@
      - SPIRE agent tolerations configuration By default it follows the same tolerations as the agent itself to allow the Cilium agent on this node to connect to SPIRE. ref: https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/
      - list
      - ``[{"effect":"NoSchedule","key":"node.kubernetes.io/not-ready"},{"effect":"NoSchedule","key":"node-role.kubernetes.io/master"},{"effect":"NoSchedule","key":"node-role.kubernetes.io/control-plane"},{"key":"node-role.kubernetes.io/etcd","operator":"Exists"},{"effect":"NoSchedule","key":"node.cloudprovider.kubernetes.io/uninitialized","value":"true"},{"key":"CriticalAddonsOnly","operator":"Exists"}]``
-   * - :spelling:ignore:`encryption.ztunnel.spire.install.crds`
-     - Bundled ClusterStaticEntry CRD installation. By default this follows encryption.ztunnel.spire.useCRD, including with external SPIRE. Set enabled=false to opt out for an externally managed CRD, or enabled=true to explicitly install the schema. Helm skips existing CRDs without adopting or updating them and does not upgrade or delete CRDs. Existing releases must preinstall the CRD before enabling CRD mode. Omit enabled so Helm can use its fallback dependency condition.
-     - object
-     - ``{}``
    * - :spelling:ignore:`encryption.ztunnel.spire.install.enabled`
      - Enable SPIRE installation. This only takes effect when encryption.enabled=true, encryption.type=ztunnel, and encryption.ztunnel.ca.type=spire.
      - bool
@@ -1421,7 +1421,7 @@
      - string
      - ``"cilium"``
    * - :spelling:ignore:`encryption.ztunnel.spire.install.server.controllerManager.image`
-     - SPIRE controller-manager image. Keep the bundled CRD compatible when overriding this image.
+     - Stable upstream SPIRE controller-manager image. The chart enables only Static reconciliation; keep the embedded CRD and registration ownership compatible when overriding this image.
      - object
      - ``{"digest":"sha256:4d2e7d0f46535190a0fb6b276db44b8b3fd9376b9f42e58c643ba407a3e5e15e","override":null,"pullPolicy":"Always","repository":"ghcr.io/spiffe/spire-controller-manager","tag":"0.8.1","useDigest":true}``
    * - :spelling:ignore:`encryption.ztunnel.spire.install.server.controllerManager.resources`
@@ -1468,10 +1468,6 @@
      - The priority class to use for the spire server
      - string
      - ``""``
-   * - :spelling:ignore:`encryption.ztunnel.spire.install.server.replicas`
-     - Number of SPIRE server/controller pairs, not database replicas. More than one requires encryption.ztunnel.spire.useCRD=true and an existing shared root Secret. Each server uses its own PVC by default. The shared root defaults to the spire-upstream-ca Secret; ca.upstreamSecret overrides its name.
-     - int
-     - ``1``
    * - :spelling:ignore:`encryption.ztunnel.spire.install.server.resources`
      - container resource limits & requests
      - object
@@ -1508,10 +1504,6 @@
      - SPIFFE trust domain to use for fetching certificates
      - string
      - ``"spiffe.cilium"``
-   * - :spelling:ignore:`encryption.ztunnel.spire.useCRD`
-     - Register ztunnel identities using ClusterStaticEntry resources instead of the SPIRE Entry API and grant the operator the required CRD permissions. Requires encryption.enabled=true, encryption.type=ztunnel, and encryption.ztunnel.ca.type=spire. SPIRE may be chart-managed or external (encryption.ztunnel.spire.install.enabled=false). Chart-managed SPIRE includes a controller-manager and bootstrap entries. The bundled ClusterStaticEntry CRD is installed automatically on a new release unless encryption.ztunnel.spire.install.crds.enabled=false. Existing releases must preinstall the CRD before upgrading. External SPIRE requires its own controller; set install.crds.enabled=false when its CRD installation is also managed externally. Remove --enable-ztunnel-spiffeid-crd from operator.extraArgs and use this value instead. If RBAC or the operator ServiceAccount is managed externally, provide the equivalent ClusterStaticEntry permissions outside this chart.
-     - bool
-     - ``false``
    * - :spelling:ignore:`encryption.ztunnel.terminationGracePeriodSeconds`
      - Configure termination grace period for ztunnel DaemonSet.
      - int
