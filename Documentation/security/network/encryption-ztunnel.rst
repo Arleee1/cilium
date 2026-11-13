@@ -283,9 +283,11 @@ whose live Cilium schemas are newer than the operator source. Enabling HA does
 not turn general Cilium CRD creation back on.
 
 The chart does not install CRDs or bootstrap CSEs. A missing CSE CRD is
-handled on either installation or upgrade. The leader checks both bootstrap
-objects before creating missing ones. Existing objects must have the exact
-expected specs and
+handled on either installation or upgrade. The chart configures the
+cluster-scoped names ``spire-bootstrap-agent`` and ``spire-bootstrap-ztunnel``
+for the SPIRE agent node alias and ztunnel bootstrap entries. The leader
+checks both bootstrap objects before creating missing ones. Existing objects
+must have the exact expected specs and
 ``app.kubernetes.io/managed-by=cilium-operator-spire-bootstrap``, with no
 owner references. Matching objects are not updated;
 UIDs, status, finalizers and unrelated metadata survive repeated leader
