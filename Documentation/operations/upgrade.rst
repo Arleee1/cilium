@@ -308,6 +308,12 @@ cleanup is enabled. Explicitly migrate or retire the Entry API registrations
 of the single-server installation. See :ref:`ztunnel_spire_installation` for
 prerequisites, ownership, storage, and verification details.
 
+The chart-managed SPIRE server now defaults to UID/GID and ``fsGroup`` 1000,
+matching the SPIRE image user, with or without HA. Its private API socket uses
+pod-local ``emptyDir`` storage instead of the ``/var/run/spire-server/sockets``
+host directory. Existing data volumes are made group-accessible through
+``fsGroup``; ``server.podSecurityContext`` overrides these defaults.
+
 .. _kvstore_to_crd_migration:
 
 Migrating from kvstore-backed identities to Kubernetes CRD-backed identities

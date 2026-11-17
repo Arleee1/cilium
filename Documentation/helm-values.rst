@@ -1461,7 +1461,7 @@
      - object
      - ``{}``
    * - :spelling:ignore:`encryption.ztunnel.spire.install.server.podSecurityContext`
-     - Security context to be added to spire server pods. CRD-managed servers default to UID/GID/fsGroup 1000 and runAsNonRoot=true; legacy servers using an upstream root also default to fsGroup 1000. These values override those defaults. SecurityContext holds pod-level security attributes and common container settings. ref: https://kubernetes.io/docs/tasks/configure-pod-container/security-context/#set-the-security-context-for-a-pod
+     - Security context to be added to spire server pods. Servers default to UID/GID/fsGroup 1000 and runAsNonRoot=true, matching the SPIRE image user, so the data volume, private API socket and upstream root Secret remain accessible. These values override those defaults. SecurityContext holds pod-level security attributes and common container settings. ref: https://kubernetes.io/docs/tasks/configure-pod-container/security-context/#set-the-security-context-for-a-pod
      - object
      - ``{}``
    * - :spelling:ignore:`encryption.ztunnel.spire.install.server.priorityClassName`
@@ -1473,7 +1473,7 @@
      - object
      - ``{}``
    * - :spelling:ignore:`encryption.ztunnel.spire.install.server.securityContext`
-     - Security context to be added to spire server containers and the controller-manager, so both can access the private API socket. SecurityContext holds pod-level security attributes and common container settings. ref: https://kubernetes.io/docs/tasks/configure-pod-container/security-context/#set-the-security-context-for-a-container
+     - Security context to be added to spire server containers and the cilium-init or controller-manager sidecar, so both can access the private API socket. SecurityContext holds pod-level security attributes and common container settings. ref: https://kubernetes.io/docs/tasks/configure-pod-container/security-context/#set-the-security-context-for-a-container
      - object
      - ``{}``
    * - :spelling:ignore:`encryption.ztunnel.spire.install.server.service.annotations`

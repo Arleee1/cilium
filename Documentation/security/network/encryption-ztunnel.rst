@@ -236,14 +236,13 @@ adds a new claim without changing existing claim templates or deleting data.
 Each server uses the disk UpstreamAuthority to obtain its own issuing CA from
 the same root. The controller does not mount the root key. The private API
 socket remains pod-local ``emptyDir`` storage, independent of database
-persistence. CRD-managed server pods default to UID/GID and ``fsGroup`` 1000;
+persistence. SPIRE server pods default to UID/GID and ``fsGroup`` 1000, matching
+the SPIRE image user, with or without ``ha.enabled``;
 ``server.podSecurityContext`` overrides these defaults.
-``server.securityContext`` applies to both containers so their socket
-permissions remain compatible. Keep a suitable ``fsGroup`` when changing UIDs
-so the Secret and data volumes remain accessible.
-Legacy servers using an explicit upstream root also default to ``fsGroup``
-1000 so the projected Secret is readable; their other security defaults are
-unchanged.
+``server.securityContext`` applies to the server and its ``cilium-init`` or
+controller-manager sidecar so their socket permissions remain compatible. Keep
+a suitable ``fsGroup`` when changing UIDs so the Secret and data volumes remain
+accessible.
 
 The Service selects all ready server pods and uses ``ClientIP`` affinity to
 keep each agent on one datastore. Attested-node state is not replicated.

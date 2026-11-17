@@ -26,6 +26,7 @@ import (
 	crdvalidation "k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 )
 
@@ -135,11 +136,14 @@ func TestSpireServerModes(t *testing.T) {
 			require.Contains(t, config, `"spiffe://spiffe.cilium/cilium-operator"`)
 
 			socket := spireVolume(t, pod, "spire-server-socket")
+			require.NotNil(t, socket.EmptyDir, "the private API socket must be pod-local and writable by the non-root server")
+			require.Nil(t, socket.HostPath)
+			require.Equal(t, &corev1.PodSecurityContext{
+				RunAsNonRoot: ptr.To(true), RunAsUser: ptr.To(int64(1000)), RunAsGroup: ptr.To(int64(1000)), FSGroup: ptr.To(int64(1000)),
+			}, pod.SecurityContext)
+			require.Nil(t, server.SecurityContext)
+			require.Contains(t, server.VolumeMounts, corev1.VolumeMount{Name: "spire-server-socket", MountPath: "/tmp/spire-server/private"})
 			if tt.crd {
-				require.NotNil(t, socket.EmptyDir)
-				require.Nil(t, socket.HostPath)
-				require.Equal(t, int64(1000), *pod.SecurityContext.RunAsUser)
-				require.Equal(t, int64(1000), *pod.SecurityContext.FSGroup)
 				controller := spireContainer(t, pod, "spire-controller-manager")
 				require.Equal(t, "ghcr.io/spiffe/spire-controller-manager:0.8.1@sha256:4d2e7d0f46535190a0fb6b276db44b8b3fd9376b9f42e58c643ba407a3e5e15e", controller.Image)
 				require.Equal(t, []corev1.EnvVar{{Name: "ENABLE_WEBHOOKS", Value: "false"}}, controller.Env)
@@ -159,9 +163,9 @@ func TestSpireServerModes(t *testing.T) {
 				require.NotEmpty(t, sts.Spec.Template.Annotations["checksum/spire-server-config"])
 				require.NotEmpty(t, sts.Spec.Template.Annotations["checksum/spire-controller-config"])
 			} else {
-				require.Equal(t, "/var/run/spire-server/sockets", socket.HostPath.Path)
 				require.Empty(t, strings.TrimSpace(rendered[spireServerPath+"controller-manager-configmap.yaml"]))
 				init := spireContainer(t, pod, "cilium-init")
+				require.Nil(t, init.SecurityContext, "cilium-init must inherit the server identity to read /proc/<pid>/root")
 				require.Contains(t, init.Command[2], "Ensuring cilium-agent entry")
 				require.Contains(t, init.Command[2], "Ensuring cilium-operator entry")
 				require.Contains(t, init.Command[2], "Ensuring ztunnel entry")
@@ -186,7 +190,6 @@ func TestSpireServerModes(t *testing.T) {
 				require.NotContains(t, config, `KeyManager "memory"`)
 			}
 			if tt.upstreamSecret != "" {
-				require.Equal(t, int64(1000), *pod.SecurityContext.FSGroup)
 				require.Contains(t, config, `UpstreamAuthority "disk"`)
 				require.Contains(t, config, `cert_file_path = "/run/spire/upstream/tls.crt"`)
 				require.Contains(t, config, `key_file_path = "/run/spire/upstream/tls.key"`)
@@ -216,6 +219,21 @@ func TestSpireServerModes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSpireNonHAServerSecurityOverrides(t *testing.T) {
+	rendered, err := renderZtunnelSpire(t, ztunnelSpireValues, "encryption.ztunnel.spire.install.enabled=true",
+		"encryption.ztunnel.spire.install.server.podSecurityContext.runAsUser=2000,encryption.ztunnel.spire.install.server.podSecurityContext.fsGroup=3000",
+		"encryption.ztunnel.spire.install.server.securityContext.readOnlyRootFilesystem=true")
+	require.NoError(t, err)
+	pod := spireManifest[appsv1.StatefulSet](t, rendered, spireServerPath+"statefulset.yaml").Spec.Template.Spec
+	require.Equal(t, &corev1.PodSecurityContext{
+		RunAsNonRoot: ptr.To(true), RunAsUser: ptr.To(int64(2000)), RunAsGroup: ptr.To(int64(1000)), FSGroup: ptr.To(int64(3000)),
+	}, pod.SecurityContext)
+	want := &corev1.SecurityContext{ReadOnlyRootFilesystem: ptr.To(true)}
+	require.Equal(t, want, spireContainer(t, pod, "spire-server").SecurityContext)
+	require.Equal(t, want, spireContainer(t, pod, "cilium-init").SecurityContext)
+	require.NotNil(t, spireVolume(t, pod, "spire-server-socket").EmptyDir)
 }
 
 func TestSpireMultiServerServiceTypes(t *testing.T) {

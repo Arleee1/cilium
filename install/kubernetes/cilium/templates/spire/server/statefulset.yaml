@@ -3,12 +3,7 @@
 {{- $replicas := include "cilium.spire.replicas" . | int64 -}}
 {{- $server := .Values.encryption.ztunnel.spire.install.server -}}
 {{- $upstreamSecret := include "cilium.spire.upstreamSecret" . -}}
-{{- $podSecurityContext := $server.podSecurityContext -}}
-{{- if $ha -}}
-{{- $podSecurityContext = mergeOverwrite (dict "runAsNonRoot" true "runAsUser" 1000 "runAsGroup" 1000 "fsGroup" 1000) (deepCopy $podSecurityContext) -}}
-{{- else if $upstreamSecret -}}
-{{- $podSecurityContext = mergeOverwrite (dict "fsGroup" 1000) (deepCopy $podSecurityContext) -}}
-{{- end -}}
+{{- $podSecurityContext := mergeOverwrite (dict "runAsNonRoot" true "runAsUser" 1000 "runAsGroup" 1000 "fsGroup" 1000) (deepCopy $server.podSecurityContext) -}}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -82,6 +77,10 @@ spec:
           - -c
           - |
             {{- tpl (.Files.Get "files/spire/init.bash") . | nindent 12 }}
+        {{- with $server.securityContext }}
+        securityContext:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
       {{- end }}
       - name: spire-server
         {{- if eq (typeOf .Values.encryption.ztunnel.spire.install.server.image) "string" }}
@@ -202,13 +201,7 @@ spec:
         configMap:
           name: spire-server
       - name: spire-server-socket
-        {{- if $ha }}
         emptyDir: {}
-        {{- else }}
-        hostPath:
-          path: /var/run/spire-server/sockets
-          type: DirectoryOrCreate
-        {{- end }}
       {{- if $ha }}
       - name: spire-controller-config
         configMap:
