@@ -19,6 +19,8 @@ import (
 
 const parentID = "/ztunnel"
 
+const HABootstrapEntriesFlag = "mesh-auth-spire-ha-bootstrap-entries"
+
 // DefaultSpireEntryConfig returns the ztunnel SPIRE entry configuration.
 func DefaultSpireEntryConfig() SpireEntryConfig {
 	return SpireEntryConfig{
@@ -43,9 +45,7 @@ type ClientConfig struct {
 	SpireServerAddress           string        `mapstructure:"mesh-auth-spire-server-address"`
 	SpireServerConnectionTimeout time.Duration `mapstructure:"mesh-auth-spire-server-connection-timeout"`
 	SpiffeTrustDomain            string        `mapstructure:"mesh-auth-spiffe-trust-domain"`
-	// HAEnabled installs static registration intent for independent SPIRE stores.
-	HAEnabled        bool   `mapstructure:"mesh-auth-spire-ha"`
-	BootstrapEntries string `mapstructure:"mesh-auth-spire-bootstrap-entries"`
+	BootstrapEntries             string        `mapstructure:"mesh-auth-spire-ha-bootstrap-entries"`
 }
 
 var defaultClientConfig = ClientConfig{
@@ -69,11 +69,8 @@ func (cfg ClientConfig) Flags(flags *pflag.FlagSet) {
 	flags.String("mesh-auth-spiffe-trust-domain",
 		cfg.SpiffeTrustDomain,
 		"The trust domain for the SPIFFE identity.")
-	flags.Bool("mesh-auth-spire-ha",
-		cfg.HAEnabled,
-		"Install the SPIRE ClusterStaticEntry CRD and required bootstrap entries on elected-leader startup, then register enrolled ServiceAccounts using static entries (requires ztunnel with the SPIRE CA).")
-	flags.String("mesh-auth-spire-bootstrap-entries", cfg.BootstrapEntries,
-		"JSON array containing the two required bootstrap entries (name and spec): the SPIRE agent node alias and ztunnel. Required with mesh-auth-spire-ha.")
+	flags.String(HABootstrapEntriesFlag, cfg.BootstrapEntries,
+		"Enable SPIRE HA registration with a JSON array of exactly two bootstrap entries (name and spec): the SPIRE agent node alias and ztunnel. Installs the ClusterStaticEntry CRD and bootstrap entries on elected-leader startup (requires ztunnel with the SPIRE CA). Omit to use the direct Entry API; empty or invalid input is rejected.")
 }
 
 type params struct {
@@ -131,17 +128,14 @@ type ServiceAccountPruner interface {
 
 // NewClient creates a SPIRE registration client for ztunnel namespace enrollment.
 func NewClient(params params) (SpireClient, error) {
-	if !params.ClientConfig.HAEnabled && params.ClientConfig.BootstrapEntries != "" {
-		return nil, fmt.Errorf("SPIRE bootstrap entries require mesh-auth-spire-ha")
-	}
-	if params.ClientConfig.HAEnabled && !params.ZtunnelConfig.UseSpireCA() {
-		return nil, fmt.Errorf("mesh-auth-spire-ha requires enable-ztunnel and ztunnel-ca-type=spire")
+	if params.ClientConfig.BootstrapEntries != "" && !params.ZtunnelConfig.UseSpireCA() {
+		return nil, fmt.Errorf("%s requires enable-ztunnel and ztunnel-ca-type=spire", HABootstrapEntriesFlag)
 	}
 	if !params.ZtunnelConfig.UseSpireCA() {
 		return nil, nil
 	}
 
-	if params.ClientConfig.HAEnabled {
+	if params.ClientConfig.BootstrapEntries != "" {
 		client, err := newCRDClient(params)
 		if err != nil {
 			return nil, err

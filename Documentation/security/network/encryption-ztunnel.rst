@@ -132,9 +132,17 @@ keeps the ``/ztunnel`` workload parent.
 
 Owned workload and bootstrap entries are classless, and the chart-managed
 controller watches classless entries. The chart supplies
-``--mesh-auth-spire-ha`` and an exact two-entry JSON bootstrap configuration
-to the operator. Raw HA and bootstrap flags in ``operator.extraArgs`` are
-rejected so they cannot contradict the public values.
+``--mesh-auth-spire-ha-bootstrap-entries=<JSON>`` with an exact two-entry
+bootstrap configuration to the operator. This single argument selects HA
+registration; there is no separate operator HA-enable flag. Omitting it retains
+the direct Entry API backend. An explicitly empty command-line or configuration
+file value, malformed JSON, or an invalid bootstrap definition fails startup
+rather than falling back to non-HA. As with other operator environment options,
+an empty environment variable is treated as unset.
+
+When ``encryption.ztunnel.spire.ha.enabled=false``, the chart emits neither
+the argument nor bootstrap JSON. The raw bootstrap argument in
+``operator.extraArgs`` is rejected so it cannot contradict the public values.
 
 The controller reconciles only ``ClusterStaticEntry`` resources. It does not
 require the ``ClusterSPIFFEID`` or ``ClusterFederatedTrustDomain`` CRDs. Admission

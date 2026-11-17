@@ -18,7 +18,7 @@ import (
 const (
 	ztunnelSpireValues = "encryption.enabled=true,encryption.type=ztunnel,encryption.ztunnel.ca.type=spire,encryption.ztunnel.spire.install.enabled=false"
 	ztunnelSpireHA     = "encryption.ztunnel.spire.ha.enabled=true"
-	ztunnelSpireFlag   = "--mesh-auth-spire-ha"
+	ztunnelSpireFlag   = "--mesh-auth-spire-ha-bootstrap-entries"
 )
 
 func renderZtunnelSpire(t *testing.T, overrides ...string) (map[string]string, error) {
@@ -108,7 +108,8 @@ func TestZtunnelSpireCRDRendering(t *testing.T) {
 				if tt.wantCRD {
 					actual := deployment.Spec.Template.Spec.Containers[0].Args
 					require.Len(t, spireBootstrapEntries(t, rendered), 2)
-					args = append(args, ztunnelSpireFlag+"=true", actual[3])
+					require.True(t, strings.HasPrefix(actual[2], ztunnelSpireFlag+"="))
+					args = append(args, actual[2])
 				}
 				require.Equal(t, append(args, tt.extraArgs...), deployment.Spec.Template.Spec.Containers[0].Args)
 			}
@@ -176,7 +177,7 @@ func TestZtunnelSpireCRDValidation(t *testing.T) {
 
 func TestZtunnelSpireCRDExtraArgs(t *testing.T) {
 	for _, ha := range []bool{false, true} {
-		for _, arg := range []string{ztunnelSpireFlag, ztunnelSpireFlag + "=true", ztunnelSpireFlag + "=false", ztunnelSpireFlag + "=1", "--mesh-auth-spire-bootstrap-entries=[]"} {
+		for _, arg := range []string{ztunnelSpireFlag, ztunnelSpireFlag + "=", ztunnelSpireFlag + "=[]", ztunnelSpireFlag + "=true"} {
 			t.Run(fmt.Sprintf("ha=%t/%s", ha, arg), func(t *testing.T) {
 				_, err := renderZtunnelSpire(t,
 					ztunnelSpireValues,
@@ -184,12 +185,12 @@ func TestZtunnelSpireCRDExtraArgs(t *testing.T) {
 					"operator.extraArgs[0]=--log-level=debug",
 					"operator.extraArgs[1]="+arg,
 				)
-				require.ErrorContains(t, err, "Remove SPIRE HA/bootstrap flags from operator.extraArgs and use encryption.ztunnel.spire.ha.enabled instead")
+				require.ErrorContains(t, err, "Remove "+ztunnelSpireFlag+" from operator.extraArgs and use encryption.ztunnel.spire.ha.enabled instead")
 			})
 		}
 	}
 	t.Run("raw flag without SPIRE configuration", func(t *testing.T) {
 		_, err := renderZtunnelSpire(t, "operator.extraArgs[0]="+ztunnelSpireFlag)
-		require.ErrorContains(t, err, "Remove SPIRE HA/bootstrap flags from operator.extraArgs and use encryption.ztunnel.spire.ha.enabled instead")
+		require.ErrorContains(t, err, "Remove "+ztunnelSpireFlag+" from operator.extraArgs and use encryption.ztunnel.spire.ha.enabled instead")
 	})
 }

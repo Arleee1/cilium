@@ -2,6 +2,8 @@
 # Copyright Authors of Cilium
 #
 # For a new, ztunnel-only Helm release with operator-owned static registration.
+# ha.enabled makes Helm pass --mesh-auth-spire-ha-bootstrap-entries with the
+# two-entry JSON bootstrap configuration; no separate operator HA flag is needed.
 # Existing releases require a planned trust migration.
 # Prerequisites: the existing cilium-ztunnel-secrets Secret in the Cilium
 # namespace, spire-upstream-ca (tls.crt/tls.key) in cilium-spire, a suitable

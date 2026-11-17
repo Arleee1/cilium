@@ -92,8 +92,7 @@ spec:
         - --config-dir=/tmp/cilium/config-map
         - --debug=$(CILIUM_DEBUG)
         {{- if .Values.encryption.ztunnel.spire.ha.enabled }}
-        - --mesh-auth-spire-ha=true
-        - {{ printf "--mesh-auth-spire-bootstrap-entries=%s" (include "cilium.spire.bootstrapEntries" .) | quote }}
+        - {{ printf "--mesh-auth-spire-ha-bootstrap-entries=%s" (include "cilium.spire.bootstrapEntries" .) | quote }}
         {{- end }}
         {{- with .Values.operator.extraArgs }}
         {{- toYaml . | trim | nindent 8 }}

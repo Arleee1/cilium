@@ -10,6 +10,7 @@ import (
 	"github.com/cilium/hive"
 	"github.com/cilium/hive/cell"
 	"github.com/cilium/hive/hivetest"
+	"github.com/spf13/pflag"
 	"github.com/spiffe/spire-api-sdk/proto/spire/api/types"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -52,9 +53,10 @@ func TestClientBackendWiring(t *testing.T) {
 			)
 			h.Viper().Set("ztunnel-ca-type", string(tt.caType))
 			h.Viper().Set("enable-ztunnel", tt.ztunnel)
-			h.Viper().Set("mesh-auth-spire-ha", tt.crd)
 			if tt.crd {
-				h.Viper().Set("mesh-auth-spire-bootstrap-entries", testBootstrapConfig(t, "test.cilium").BootstrapEntries)
+				flags := pflag.NewFlagSet("spire", pflag.ContinueOnError)
+				h.RegisterFlags(flags)
+				require.NoError(t, flags.Parse([]string{"--" + HABootstrapEntriesFlag + "=" + testBootstrapConfig(t, "test.cilium").BootstrapEntries}))
 			}
 			h.Viper().Set("mesh-auth-spiffe-trust-domain", "test.cilium")
 			err := h.Populate(log)
@@ -176,8 +178,7 @@ func TestCRDClientAliasParentEntries(t *testing.T) {
 	).Replace(testBootstrapConfig(t, "spiffe.cilium").BootstrapEntries)
 	h.Viper().Set("enable-ztunnel", true)
 	h.Viper().Set("ztunnel-ca-type", "spire")
-	h.Viper().Set("mesh-auth-spire-ha", true)
-	h.Viper().Set("mesh-auth-spire-bootstrap-entries", bootstrap)
+	h.Viper().Set(HABootstrapEntriesFlag, bootstrap)
 	h.Viper().Set("mesh-auth-spiffe-trust-domain", "spiffe.cilium")
 	require.NoError(t, h.Populate(log))
 	crd := registration.(*CRDClient)
@@ -199,16 +200,22 @@ func TestCRDClientAliasParentEntries(t *testing.T) {
 	require.Equal(t, "/ztunnel", DefaultSpireEntryConfig().ParentID, "HA parents must not mutate the Entry API defaults")
 }
 
-func TestCRDClientBootstrapEntriesRequireHA(t *testing.T) {
+func TestClientRejectsInvalidHABootstrapEntries(t *testing.T) {
 	log := hivetest.Logger(t)
 	_, cs := k8sClient.NewFakeClientset(log)
-	cfg := defaultClientConfig
-	cfg.BootstrapEntries = testBootstrapConfig(t, "spiffe.cilium").BootstrapEntries
-	registration, err := NewClient(params{
-		Logger: log, K8sClient: cs, Lifecycle: &cell.DefaultLifecycle{},
-		ClientConfig: cfg, EntryConfig: DefaultSpireEntryConfig(),
-		ZtunnelConfig: ztunnel.Config{EnableZTunnel: true, CAType: ztunnel.CATypeSpire},
-	})
-	require.ErrorContains(t, err, "require mesh-auth-spire-ha")
-	require.Nil(t, registration)
+	for _, bootstrap := range []string{" ", "{", "null", "[]", "{}",
+		strings.Replace(testBootstrapConfig(t, "spiffe.cilium").BootstrapEntries, "k8s:sa:", "k8s:pod-name:", 1),
+	} {
+		t.Run(bootstrap, func(t *testing.T) {
+			cfg := defaultClientConfig
+			cfg.BootstrapEntries = bootstrap
+			registration, err := NewClient(params{
+				Logger: log, K8sClient: cs, Lifecycle: &cell.DefaultLifecycle{},
+				ClientConfig: cfg, EntryConfig: DefaultSpireEntryConfig(),
+				ZtunnelConfig: ztunnel.Config{EnableZTunnel: true, CAType: ztunnel.CATypeSpire},
+			})
+			require.Error(t, err)
+			require.Nil(t, registration, "invalid input must not fall back to the Entry API")
+		})
+	}
 }

@@ -50,10 +50,10 @@ func parseBootstrapEntries(cfg ClientConfig) ([]*unstructured.Unstructured, spif
 	decoder := json.NewDecoder(strings.NewReader(cfg.BootstrapEntries))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&entries); err != nil {
-		return nil, spiffeid.ID{}, fmt.Errorf("decode mesh-auth-spire-bootstrap-entries: %w", err)
+		return nil, spiffeid.ID{}, fmt.Errorf("decode %s: %w", HABootstrapEntriesFlag, err)
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
-		return nil, spiffeid.ID{}, fmt.Errorf("mesh-auth-spire-bootstrap-entries must contain one JSON array")
+		return nil, spiffeid.ID{}, fmt.Errorf("%s must contain one JSON array", HABootstrapEntriesFlag)
 	}
 	if len(entries) != 2 {
 		return nil, spiffeid.ID{}, fmt.Errorf("SPIRE HA requires exactly two bootstrap entries: the agent alias and ztunnel")

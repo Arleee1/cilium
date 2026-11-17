@@ -41,7 +41,7 @@ func testBootstrapConfig(t *testing.T, domain string) ClientConfig {
 	data, err := json.Marshal(entries)
 	require.NoError(t, err)
 	cfg := defaultClientConfig
-	cfg.HAEnabled, cfg.SpiffeTrustDomain = true, domain
+	cfg.SpiffeTrustDomain = domain
 	cfg.BootstrapEntries = string(data)
 	return cfg
 }

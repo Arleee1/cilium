@@ -21,7 +21,7 @@ func spireBootstrapEntries(t *testing.T, rendered map[string]string) map[string]
 	t.Helper()
 	operator := spireManifest[appsv1.Deployment](t, rendered, "cilium/templates/cilium-operator/deployment.yaml")
 	for _, arg := range spireContainer(t, operator.Spec.Template.Spec, "cilium-operator").Args {
-		if value, ok := strings.CutPrefix(arg, "--mesh-auth-spire-bootstrap-entries="); ok {
+		if value, ok := strings.CutPrefix(arg, ztunnelSpireFlag+"="); ok {
 			var entries []struct {
 				Name string         `json:"name"`
 				Spec map[string]any `json:"spec"`
@@ -66,7 +66,8 @@ func TestSpireHABootstrapWiring(t *testing.T) {
 	}
 	operator := spireManifest[appsv1.Deployment](t, rendered, "cilium/templates/cilium-operator/deployment.yaml")
 	args := spireContainer(t, operator.Spec.Template.Spec, "cilium-operator").Args
-	require.Contains(t, args, "--mesh-auth-spire-ha=true")
+	require.Len(t, args, 3)
+	require.True(t, strings.HasPrefix(args[2], ztunnelSpireFlag+"="))
 	cm := spireManifest[corev1.ConfigMap](t, rendered, spireServerPath+"controller-manager-configmap.yaml")
 	var cfg map[string]any
 	require.NoError(t, yaml.UnmarshalStrict([]byte(cm.Data["controller-manager.yaml"]), &cfg))
