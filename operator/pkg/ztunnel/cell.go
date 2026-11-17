@@ -43,6 +43,10 @@ func enableMetrics(cfg config.Config, m *ztunnelReconciler.Metrics) {
 	}
 }
 
+// globalPruneInterval paces the sweep of all owned registrations, which removes
+// stale entries that event-driven namespace pruning missed.
+const globalPruneInterval = 10 * time.Second
+
 func registerEnrollmentReconciler(
 	cfg config.Config,
 	params reconciler.Params,
@@ -58,7 +62,7 @@ func registerEnrollmentReconciler(
 	}
 	pruning := reconciler.WithoutPruning()
 	if _, ok := client.(spire.ServiceAccountPruner); ok {
-		pruning = reconciler.WithPruning(time.Minute)
+		pruning = reconciler.WithPruning(globalPruneInterval)
 	}
 	_, err := reconciler.Register(
 		params,

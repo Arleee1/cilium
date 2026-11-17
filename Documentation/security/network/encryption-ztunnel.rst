@@ -437,7 +437,7 @@ has a ``spire.cilium.io/namespace`` label for namespace-scoped queries. Its
 the namespace label does not authorize adoption or deletion.
 
 Reconciliation backfills or corrects namespace labels on existing owned entries.
-The global orphan sweep, scheduled every minute, also repairs labels on retained
+The global orphan sweep, run every 10 seconds, also repairs labels on retained
 entries and removes stale entries regardless of their namespace label. Cleanup
 of unlabeled or mislabeled entries may wait for a successful global sweep;
 normal namespace pruning does not fall back to scanning every owned entry.
