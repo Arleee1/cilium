@@ -304,9 +304,22 @@ Operator-produced and bootstrap entries are classless, and the chart-managed
 controller watches classless entries. Preserve
 ``encryption.ztunnel.spire.install.server.controllerManager.entryIDPrefix``;
 connected chart-managed upgrades reject unplanned prefix changes. No prefix
-cleanup is enabled. Explicitly migrate or retire the Entry API registrations
-of the single-server installation. See :ref:`ztunnel_spire_installation` for
-prerequisites, ownership, storage, and verification details.
+cleanup is enabled.
+
+.. warning::
+
+   Enabling HA on a chart-managed persistent non-HA server resets **all**
+   SQLite state on ``spire-data-spire-server-0``, not just the unprefixed
+   ``/ztunnel`` entry. Before upgrading, take a consistent, restorable backup
+   of the server volume (including SQLite journals and keys), the trust root,
+   and any registration intent you need to recreate. Helm rollback restores
+   manifests, **not** database contents. Restoring legacy state requires
+   stopping the writers and restoring the matching backup and trust settings.
+
+The connected upgrade requires the intended upstream CA even when enabling HA
+with just one persistent server. Preserving ``keys.json`` is not a substitute
+for preserving the trust root. See :ref:`ztunnel_spire_installation` for the
+reset prerequisites, recovery limits, and per-server verification.
 
 The chart-managed SPIRE server now defaults to UID/GID and ``fsGroup`` 1000,
 matching the SPIRE image user, with or without HA. Its private API socket uses

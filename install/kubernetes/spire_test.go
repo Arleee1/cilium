@@ -605,7 +605,7 @@ func TestSpireUpgradeTrust(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
-			require.Equal(t, tt.override == "", lookups == 1)
+			require.Equal(t, 1, lookups, "persistent HA upgrades also inspect the previous registration mode")
 		})
 	}
 	_, err := renderSpireChart(t, spireRenderOptions{

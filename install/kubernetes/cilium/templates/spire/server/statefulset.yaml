@@ -4,6 +4,24 @@
 {{- $server := .Values.encryption.ztunnel.spire.install.server -}}
 {{- $upstreamSecret := include "cilium.spire.upstreamSecret" . -}}
 {{- $podSecurityContext := mergeOverwrite (dict "runAsNonRoot" true "runAsUser" 1000 "runAsGroup" 1000 "fsGroup" 1000) (deepCopy $server.podSecurityContext) -}}
+{{- $reset := "" -}}
+{{- if and .Release.IsUpgrade (or (not $server.ca.upstreamSecret) (and $ha $server.dataStorage.enabled)) -}}
+  {{- $existing := lookup "apps/v1" "StatefulSet" .Values.encryption.ztunnel.spire.install.namespace "spire-server" -}}
+  {{- if $existing -}}
+    {{- if not $server.ca.upstreamSecret -}}
+      {{- $previousRoot := "" -}}
+      {{- range $existing.spec.template.spec.volumes -}}
+        {{- if eq .name "spire-upstream-ca" -}}{{- $previousRoot = .secret.secretName -}}{{- end -}}
+      {{- end -}}
+      {{- if ne $previousRoot $upstreamSecret -}}
+        {{- fail "Changing the automatic SPIRE upstream root during an upgrade requires a planned trust migration. Set encryption.ztunnel.spire.install.server.ca.upstreamSecret explicitly; retain the existing shared root name when scaling down to one persistent server." -}}
+      {{- end -}}
+    {{- end -}}
+    {{- if and $ha $server.dataStorage.enabled -}}
+      {{- $reset = include "cilium.spire.datastoreReset" (list . $existing) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -63,9 +81,14 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- if gt (len .Values.encryption.ztunnel.spire.install.server.initContainers) 0 }}
+      {{- if or $reset $server.initContainers }}
       initContainers:
-        {{- toYaml .Values.encryption.ztunnel.spire.install.server.initContainers | nindent 8 }}
+        {{- if $reset }}
+        {{- include "cilium.spire.resetContainer" (list . $reset "reset") | nindent 8 }}
+        {{- end }}
+        {{- with $server.initContainers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- end }}
       containers:
       {{- if not $ha }}
@@ -234,4 +257,7 @@ spec:
           storage: {{ .Values.encryption.ztunnel.spire.install.server.dataStorage.size }}
       storageClassName: {{ .Values.encryption.ztunnel.spire.install.server.dataStorage.storageClass }}
   {{- end }}
+{{- if $reset }}
+{{- include "cilium.spire.resetHooks" (list . $reset $podSecurityContext) }}
+{{- end }}
 {{- end }}

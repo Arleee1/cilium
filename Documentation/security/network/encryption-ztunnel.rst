@@ -348,12 +348,43 @@ operation, not a replica-count-only upgrade:
   shared root and explicitly set ``server.ca.upstreamSecret`` after planning
   the trust migration. When scaling back to one persistent server, retain the
   existing shared root name with that same override.
-  On a connected upgrade, the chart reads only the existing StatefulSet's
+  On a connected upgrade, the chart checks the existing StatefulSet's
   root reference and rejects an automatic root transition. It never reads
   Secret contents. Offline rendering cannot verify the previous root.
-* Explicitly migrate or retire corresponding old Entry API registrations; the controller
-  deliberately leaves unprefixed entries alone. Other direct-API producers
-  must not rely on writes reaching every independent server.
+* Back up the entire legacy server volume consistently and test restore
+  before enabling HA. The upgrade discards **all** registrations, attested
+  node records, bundle/CA records, and any other state in its SQLite database.
+  Export registration intent that must survive and express it as CSEs;
+  SCM does not adopt old unprefixed entries. Inventory any other direct-API
+  producers and stop them from recreating entries during migration.
+* Use a connected Helm upgrade with hooks enabled. Helm verifies the previous
+  release, server configuration, and running non-HA writer on the bound
+  ``ReadWriteOnce`` server-0 claim. A pre-upgrade pod on the writer's node
+  records the legacy database inode on that volume without changing SQLite.
+  The replacement server's first init container consumes that authorization
+  after Kubernetes terminates the old pod and before SPIRE or SCM starts.
+  Only ``datastore.sqlite3`` and its ``-wal``, ``-shm``, and ``-journal``
+  files are removed. A completion receipt on the claim prevents erasing the
+  new database on restart or replay. Do not remove these receipts.
+* The reset leaves ``keys.json``, other files, PVCs, other ordinals, and the
+  upstream CA Secret in place. Even a single persistent server needs the
+  intended existing upstream root for this transition: keeping keys alone
+  does not preserve the old trust bundle. Existing HA stores, fresh installs
+  and disposable storage do not get a reset. Offline templates cannot detect
+  this transition and are not a migration procedure.
+* Keep exclusive control of the claim and let the StatefulSet shut down
+  server-0 normally. Do not force-delete pods, replace claims, restore data,
+  or allow other writers during the rollout. If the hook cannot share the
+  existing claim on the same node, the previous workload cannot be verified,
+  or storage uses a different access mode, plan an offline migration instead.
+  The Helm identity needs permission to inspect the StatefulSet, ConfigMaps
+  and PVC, list namespace pods, and run hook pods. No new runtime RBAC is
+  granted to SPIRE.
+* Neither automatic rollback nor ``helm rollback`` restores erased data.
+  Recover the matching volume backup and trust configuration with writers
+  stopped. After returning to non-HA, use a **new upgrade** to enable HA
+  again, not a rollback to a historical HA revision. A rollback to a reset
+  revision whose receipt is missing is refused by its pre-rollback hook.
 * The PVC default applies at every replica count. Changing
   ``volumeClaimTemplates`` is not supported by an in-place StatefulSet update.
   Moving between PVC and disposable storage requires explicit StatefulSet

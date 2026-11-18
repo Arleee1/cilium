@@ -180,20 +180,6 @@
       {{ fail "Multiple chart-managed SPIRE servers require the chart's spire-server Service; leave encryption.ztunnel.spire.serverAddress unset." }}
     {{- end }}
   {{- end }}
-  {{- if and .Release.IsUpgrade (not $server.ca.upstreamSecret) }}
-    {{- $existing := lookup "apps/v1" "StatefulSet" .Values.encryption.ztunnel.spire.install.namespace "spire-server" }}
-    {{- if $existing }}
-      {{- $previousRoot := "" }}
-      {{- range $existing.spec.template.spec.volumes }}
-        {{- if eq .name "spire-upstream-ca" }}
-          {{- $previousRoot = .secret.secretName }}
-        {{- end }}
-      {{- end }}
-      {{- if ne $previousRoot (include "cilium.spire.upstreamSecret" .) }}
-        {{ fail "Changing the automatic SPIRE upstream root during an upgrade requires a planned trust migration. Set encryption.ztunnel.spire.install.server.ca.upstreamSecret explicitly; retain the existing shared root name when scaling down to one persistent server." }}
-      {{- end }}
-    {{- end }}
-  {{- end }}
   {{- if $ha.enabled }}
     {{- if .Release.IsUpgrade }}
       {{- $existing := lookup "v1" "ConfigMap" .Values.encryption.ztunnel.spire.install.namespace "spire-controller-manager" }}
