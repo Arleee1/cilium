@@ -131,23 +131,25 @@ The ztunnel identity itself is also parented to that alias. The non-HA backend
 keeps the ``/ztunnel`` workload parent.
 
 Owned workload and bootstrap entries are classless, and the chart-managed
-controller watches classless entries. The chart supplies
-``--mesh-auth-spire-ha-bootstrap-entries=<JSON>`` with an exact two-entry
-bootstrap configuration to the operator. This single argument selects HA
-registration; there is no separate operator HA-enable flag. Omitting it retains
-the direct Entry API backend. An explicitly empty command-line or configuration
-file value, malformed JSON, or an invalid bootstrap definition fails startup
-rather than falling back to non-HA. As with other operator environment options,
-an empty environment variable is treated as unset.
+controller watches classless entries. With ``encryption.ztunnel.spire.ha.enabled=true``,
+Helm sets the operator flag ``--mesh-auth-spire-ha-enabled`` and mounts the
+``cilium-operator-spire-bootstrap`` ConfigMap read-only at
+``/etc/cilium/spire-bootstrap`` on the operator. It contains the pinned CRD
+(``clusterstaticentries.yaml``) and two entry definitions (``agent.yaml`` and
+``ztunnel.yaml``) rendered with the release's trust domain, cluster, namespaces
+and ServiceAccounts. Helm does not apply these files as Kubernetes resources.
+The operator validates all three before making any changes. Missing or invalid
+files fail startup rather than selecting a different registration backend.
 
-When ``encryption.ztunnel.spire.ha.enabled=false``, the chart emits neither
-the argument nor bootstrap JSON. The raw bootstrap argument in
-``operator.extraArgs`` is rejected so it cannot contradict the public values.
+With HA disabled (the default), the chart omits the flag, ConfigMap and mount.
+An unset or false operator flag retains the direct Entry API backend for SPIRE
+ztunnel without reading any bootstrap files. Use the Helm value rather than
+setting the flag in ``operator.extraArgs``.
 
 The controller reconciles only ``ClusterStaticEntry`` resources. It does not
 require the ``ClusterSPIFFEID`` or ``ClusterFederatedTrustDomain`` CRDs. Admission
 webhooks are disabled with ``ENABLE_WEBHOOKS=false``; no webhook resources or
-webhook RBAC are installed. Kubernetes still enforces the embedded CRD's OpenAPI
+webhook RBAC are installed. Kubernetes still enforces the CRD's OpenAPI
 schema. Controller logs and resource status report semantic registration
 failures that the schema cannot detect.
 
@@ -271,13 +273,13 @@ The chart pins the upstream controller-manager v0.8.1 image by digest and
 explicitly enables only ``ClusterStaticEntry`` reconciliation.
 ``ClusterSPIFFEID`` and federation reconciliation remain disabled.
 
-The operator embeds the reviewed v0.6.2 ``ClusterStaticEntry`` schema, which
+The chart packages the reviewed v0.6.2 ``ClusterStaticEntry`` schema, which
 supports the fields consumed by controller-manager v0.8.1. The latter's CRD
 adds only top-level ``required: [metadata, spec]`` and updates generator
 metadata; it does not change field schemas, the served/storage version or
 conversion. Operator-produced objects always contain both required fields.
 
-HA startup creates the embedded schema if missing, waits for its
+HA startup creates the mounted schema if missing, waits for its
 ``Established`` condition, and rejects name conflicts, deletion and schema
 differences. An existing matching schema is read without adopting or updating
 it. Schema upgrades require a separate compatibility review. Other SPIRE

@@ -4,8 +4,10 @@
 package spire
 
 import (
+	"io/fs"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/cilium/hive"
 	"github.com/cilium/hive/cell"
@@ -44,7 +46,12 @@ func TestClientBackendWiring(t *testing.T) {
 			_, cs := k8sClient.NewFakeClientset(log)
 			var registration SpireClient
 			h := hive.New(
-				Cell,
+				cell.Decorate(func() fs.FS {
+					if tt.crd {
+						return testBootstrapFiles(t, "test.cilium")
+					}
+					return fstest.MapFS{}
+				}, Cell),
 				cell.Config(ztunnel.DefaultConfig),
 				cell.Provide(func() client.Clientset { return cs }),
 				cell.Invoke(func(c SpireClient) {
@@ -56,7 +63,7 @@ func TestClientBackendWiring(t *testing.T) {
 			if tt.crd {
 				flags := pflag.NewFlagSet("spire", pflag.ContinueOnError)
 				h.RegisterFlags(flags)
-				require.NoError(t, flags.Parse([]string{"--" + HABootstrapEntriesFlag + "=" + testBootstrapConfig(t, "test.cilium").BootstrapEntries}))
+				require.NoError(t, flags.Parse([]string{"--" + HAEnabledFlag}))
 			}
 			h.Viper().Set("mesh-auth-spiffe-trust-domain", "test.cilium")
 			err := h.Populate(log)
@@ -136,10 +143,11 @@ func (c clientsetWithRestConfig) RestConfig() *rest.Config {
 func TestCRDClientConstructionErrors(t *testing.T) {
 	log := hivetest.Logger(t)
 	fake, cs := k8sClient.NewFakeClientset(log)
-	cfg := testBootstrapConfig(t, "spiffe.cilium")
+	cfg := defaultClientConfig
+	cfg.HAEnabled = true
 	p := params{
 		Logger: log, Lifecycle: &cell.DefaultLifecycle{},
-		ClientConfig: cfg, EntryConfig: DefaultSpireEntryConfig(),
+		ClientConfig: cfg, BootstrapFiles: testBootstrapFiles(t, cfg.SpiffeTrustDomain), EntryConfig: DefaultSpireEntryConfig(),
 		ZtunnelConfig: ztunnel.Config{EnableZTunnel: true, CAType: ztunnel.CATypeSpire},
 	}
 	registration, err := NewClient(p)
@@ -165,20 +173,24 @@ func TestCRDClientAliasParentEntries(t *testing.T) {
 	log := hivetest.Logger(t)
 	_, cs := k8sClient.NewFakeClientset(log)
 	var registration SpireClient
+	files := testBootstrapFiles(t, "spiffe.cilium")
+	replace := strings.NewReplacer(
+		"/ns/cilium-spire/sa/spire-agent", "/ns/identity-system/sa/agent-custom",
+		"agent_ns:cilium-spire", "agent_ns:identity-system",
+		"agent_sa:spire-agent", "agent_sa:agent-custom",
+	)
+	for _, f := range files {
+		f.Data = []byte(replace.Replace(string(f.Data)))
+	}
 	h := hive.New(
-		Cell,
+		cell.Decorate(func() fs.FS { return files }, Cell),
 		cell.Config(ztunnel.DefaultConfig),
 		cell.Provide(func() client.Clientset { return cs }),
 		cell.Invoke(func(c SpireClient) { registration = c }),
 	)
-	bootstrap := strings.NewReplacer(
-		"/ns/cilium-spire/sa/spire-agent", "/ns/identity-system/sa/agent-custom",
-		"agent_ns:cilium-spire", "agent_ns:identity-system",
-		"agent_sa:spire-agent", "agent_sa:agent-custom",
-	).Replace(testBootstrapConfig(t, "spiffe.cilium").BootstrapEntries)
 	h.Viper().Set("enable-ztunnel", true)
 	h.Viper().Set("ztunnel-ca-type", "spire")
-	h.Viper().Set(HABootstrapEntriesFlag, bootstrap)
+	h.Viper().Set(HAEnabledFlag, true)
 	h.Viper().Set("mesh-auth-spiffe-trust-domain", "spiffe.cilium")
 	require.NoError(t, h.Populate(log))
 	crd := registration.(*CRDClient)
@@ -198,24 +210,4 @@ func TestCRDClientAliasParentEntries(t *testing.T) {
 		}
 	}
 	require.Equal(t, "/ztunnel", DefaultSpireEntryConfig().ParentID, "HA parents must not mutate the Entry API defaults")
-}
-
-func TestClientRejectsInvalidHABootstrapEntries(t *testing.T) {
-	log := hivetest.Logger(t)
-	_, cs := k8sClient.NewFakeClientset(log)
-	for _, bootstrap := range []string{" ", "{", "null", "[]", "{}",
-		strings.Replace(testBootstrapConfig(t, "spiffe.cilium").BootstrapEntries, "k8s:sa:", "k8s:pod-name:", 1),
-	} {
-		t.Run(bootstrap, func(t *testing.T) {
-			cfg := defaultClientConfig
-			cfg.BootstrapEntries = bootstrap
-			registration, err := NewClient(params{
-				Logger: log, K8sClient: cs, Lifecycle: &cell.DefaultLifecycle{},
-				ClientConfig: cfg, EntryConfig: DefaultSpireEntryConfig(),
-				ZtunnelConfig: ztunnel.Config{EnableZTunnel: true, CAType: ztunnel.CATypeSpire},
-			})
-			require.Error(t, err)
-			require.Nil(t, registration, "invalid input must not fall back to the Entry API")
-		})
-	}
 }

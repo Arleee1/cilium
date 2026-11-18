@@ -1,0 +1,10 @@
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterStaticEntry
+metadata:
+  name: spire-bootstrap-ztunnel
+spec:
+  spiffeID: {{ printf "spiffe://%s/ztunnel" .Values.encryption.ztunnel.spire.trustDomain | quote }}
+  parentID: {{ include "cilium.spire.agentID" . | quote }}
+  selectors:
+    - {{ printf "k8s:ns:%s" (include "cilium.namespace" .) | quote }}
+    - {{ printf "k8s:sa:%s" .Values.serviceAccounts.ztunnel.name | quote }}

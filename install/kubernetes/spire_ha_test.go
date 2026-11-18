@@ -4,10 +4,8 @@
 package kubernetes_test
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -17,29 +15,23 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+const spireBootstrapConfigMap = "cilium/templates/cilium-operator/spire-bootstrap-configmap.yaml"
+
 func spireBootstrapEntries(t *testing.T, rendered map[string]string) map[string]*unstructured.Unstructured {
 	t.Helper()
-	operator := spireManifest[appsv1.Deployment](t, rendered, "cilium/templates/cilium-operator/deployment.yaml")
-	for _, arg := range spireContainer(t, operator.Spec.Template.Spec, "cilium-operator").Args {
-		if value, ok := strings.CutPrefix(arg, ztunnelSpireFlag+"="); ok {
-			var entries []struct {
-				Name string         `json:"name"`
-				Spec map[string]any `json:"spec"`
-			}
-			require.NoError(t, json.Unmarshal([]byte(value), &entries))
-			result := map[string]*unstructured.Unstructured{}
-			for _, entry := range entries {
-				require.NotContains(t, result, entry.Name)
-				result[entry.Name] = &unstructured.Unstructured{Object: map[string]any{
-					"apiVersion": "spire.spiffe.io/v1alpha1", "kind": "ClusterStaticEntry",
-					"metadata": map[string]any{"name": entry.Name}, "spec": entry.Spec,
-				}}
-			}
-			return result
-		}
+	cm := spireManifest[corev1.ConfigMap](t, rendered, spireBootstrapConfigMap)
+	require.Len(t, cm.Data, 3)
+	require.NotEmpty(t, cm.Data["clusterstaticentries.yaml"])
+	entries := map[string]*unstructured.Unstructured{}
+	for _, role := range []string{"agent", "ztunnel"} {
+		entry := &unstructured.Unstructured{}
+		require.NoError(t, yaml.UnmarshalStrict([]byte(cm.Data[role+".yaml"]), &entry.Object))
+		require.Equal(t, "spire.spiffe.io/v1alpha1", entry.GetAPIVersion())
+		require.Equal(t, "ClusterStaticEntry", entry.GetKind())
+		require.Equal(t, "spire-bootstrap-"+role, entry.GetName())
+		entries[entry.GetName()] = entry
 	}
-	t.Fatal("operator bootstrap configuration missing")
-	return nil
+	return entries
 }
 
 func TestSpireHABootstrapWiring(t *testing.T) {
@@ -65,9 +57,20 @@ func TestSpireHABootstrapWiring(t *testing.T) {
 		require.Equal(t, spec, entries[name].Object["spec"])
 	}
 	operator := spireManifest[appsv1.Deployment](t, rendered, "cilium/templates/cilium-operator/deployment.yaml")
-	args := spireContainer(t, operator.Spec.Template.Spec, "cilium-operator").Args
-	require.Len(t, args, 3)
-	require.True(t, strings.HasPrefix(args[2], ztunnelSpireFlag+"="))
+	container := spireContainer(t, operator.Spec.Template.Spec, "cilium-operator")
+	require.Contains(t, container.Args, ztunnelSpireFlag)
+	cmBootstrap := spireManifest[corev1.ConfigMap](t, rendered, spireBootstrapConfigMap)
+	require.Equal(t, operator.Namespace, cmBootstrap.Namespace)
+	require.Equal(t, cmBootstrap.Name, spireVolume(t, operator.Spec.Template.Spec, "spire-bootstrap").ConfigMap.Name)
+	require.Contains(t, container.VolumeMounts, corev1.VolumeMount{
+		Name: "spire-bootstrap", MountPath: "/etc/cilium/spire-bootstrap", ReadOnly: true,
+	})
+	for path, manifest := range rendered {
+		require.NotRegexp(t, `(?m)^kind: (ClusterStaticEntry|CustomResourceDefinition)$`, manifest, path)
+		if path != "cilium/templates/cilium-operator/deployment.yaml" {
+			require.NotContains(t, manifest, "mountPath: /etc/cilium/spire-bootstrap", path)
+		}
+	}
 	cm := spireManifest[corev1.ConfigMap](t, rendered, spireServerPath+"controller-manager-configmap.yaml")
 	var cfg map[string]any
 	require.NoError(t, yaml.UnmarshalStrict([]byte(cm.Data["controller-manager.yaml"]), &cfg))
@@ -82,12 +85,27 @@ func TestSpireHABootstrapWiring(t *testing.T) {
 	rendered, err = renderZtunnelSpire(t, managedSpireCRD,
 		"namespaceOverride=cilium-custom,serviceAccounts.ztunnel.name=ztunnel-custom")
 	require.NoError(t, err)
+	require.Equal(t, "cilium-custom", spireManifest[corev1.ConfigMap](t, rendered, spireBootstrapConfigMap).Namespace)
 	entries = spireBootstrapEntries(t, rendered)
 	require.Len(t, entries, 2)
 	require.Contains(t, entries, "spire-bootstrap-agent")
 	require.Contains(t, entries, "spire-bootstrap-ztunnel")
 	require.Equal(t, []any{"k8s:ns:cilium-custom", "k8s:sa:ztunnel-custom"},
 		entries["spire-bootstrap-ztunnel"].Object["spec"].(map[string]any)["selectors"])
+}
+
+func TestSpireHABootstrapRollout(t *testing.T) {
+	checksum := func(overrides ...string) string {
+		rendered, err := renderZtunnelSpire(t, append([]string{managedSpireCRD, "operator.rollOutPods=false"}, overrides...)...)
+		require.NoError(t, err)
+		operator := spireManifest[appsv1.Deployment](t, rendered, "cilium/templates/cilium-operator/deployment.yaml")
+		sum := operator.Spec.Template.Annotations["checksum/spire-bootstrap"]
+		require.NotEmpty(t, sum)
+		return sum
+	}
+	before := checksum()
+	require.NotEqual(t, before, checksum("cluster.name=other"))
+	require.NotEqual(t, before, checksum("serviceAccounts.ztunnel.name=other"))
 }
 
 func TestSpireUpgradeRegistrationScope(t *testing.T) {

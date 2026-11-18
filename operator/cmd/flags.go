@@ -13,7 +13,6 @@ import (
 	"github.com/spf13/viper"
 
 	operatorOption "github.com/cilium/cilium/operator/option"
-	"github.com/cilium/cilium/operator/pkg/ztunnel/spire"
 	"github.com/cilium/cilium/pkg/defaults"
 	ipamOption "github.com/cilium/cilium/pkg/ipam/option"
 	"github.com/cilium/cilium/pkg/option"
@@ -79,12 +78,6 @@ func InitGlobalFlags(logger *slog.Logger, cmd *cobra.Command, vp *viper.Viper) {
 	option.BindEnv(vp, option.IPAM)
 
 	cmd.PreRunE = func(cmd *cobra.Command, args []string) error {
-		// Hive string configuration does not retain whether an empty value
-		// was explicitly supplied. Reject it before selecting the backend.
-		if vp.IsSet(spire.HABootstrapEntriesFlag) && vp.GetString(spire.HABootstrapEntriesFlag) == "" {
-			return fmt.Errorf("%s must contain the two-entry bootstrap JSON; omit it to use the direct Entry API", spire.HABootstrapEntriesFlag)
-		}
-
 		ipamFlag := cmd.Flag(option.IPAM)
 		if !ipamFlag.Changed {
 			return nil

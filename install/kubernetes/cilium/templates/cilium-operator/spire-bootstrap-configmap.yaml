@@ -1,0 +1,18 @@
+{{- if .Values.encryption.ztunnel.spire.ha.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cilium-operator-spire-bootstrap
+  namespace: {{ include "cilium.namespace" . }}
+  {{- with .Values.commonLabels }}
+  labels:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  clusterstaticentries.yaml: |
+    {{- .Files.Get "files/spire/bootstrap/clusterstaticentries.yaml" | trim | nindent 4 }}
+  agent.yaml: |
+    {{- tpl (.Files.Get "files/spire/bootstrap/agent.yaml") . | trim | nindent 4 }}
+  ztunnel.yaml: |
+    {{- tpl (.Files.Get "files/spire/bootstrap/ztunnel.yaml") . | trim | nindent 4 }}
+{{- end }}

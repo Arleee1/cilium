@@ -38,22 +38,3 @@ spire-upstream-ca
 {{- end -}}
 {{- $replicas -}}
 {{- end -}}
-
-{{- define "cilium.spire.bootstrapEntries" -}}
-{{- $trustDomain := .Values.encryption.ztunnel.spire.trustDomain -}}
-{{- $agentID := include "cilium.spire.agentID" . -}}
-{{- $entries := list
-  (dict "name" "spire-bootstrap-agent" "spec" (dict
-    "spiffeID" $agentID "parentID" (printf "spiffe://%s/spire/server" $trustDomain)
-    "selectors" (list
-      (printf "k8s_psat:cluster:%s" .Values.cluster.name)
-      (printf "k8s_psat:agent_ns:%s" .Values.encryption.ztunnel.spire.install.namespace)
-      (printf "k8s_psat:agent_sa:%s" .Values.encryption.ztunnel.spire.install.agent.serviceAccount.name))))
-  (dict "name" "spire-bootstrap-ztunnel" "spec" (dict
-    "spiffeID" (printf "spiffe://%s/ztunnel" $trustDomain) "parentID" $agentID
-    "selectors" (list
-      (printf "k8s:ns:%s" (include "cilium.namespace" .))
-      (printf "k8s:sa:%s" .Values.serviceAccounts.ztunnel.name))))
--}}
-{{- $entries | mustToJson -}}
-{{- end -}}

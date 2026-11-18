@@ -156,8 +156,8 @@
   {{ fail "encryption.ztunnel.spire.install.server.controllerManager.entryIDPrefix must be a nonempty string without whitespace." }}
 {{- end }}
 {{- range .Values.operator.extraArgs }}
-  {{- if regexMatch "^--mesh-auth-spire-ha-bootstrap-entries($|=)" . }}
-    {{ fail "Remove --mesh-auth-spire-ha-bootstrap-entries from operator.extraArgs and use encryption.ztunnel.spire.ha.enabled instead." }}
+  {{- if regexMatch "^--mesh-auth-spire-ha-enabled($|=)" . }}
+    {{ fail "Remove --mesh-auth-spire-ha-enabled from operator.extraArgs and use encryption.ztunnel.spire.ha.enabled instead." }}
   {{- end }}
 {{- end }}
 {{- if $ha.enabled }}

@@ -1421,7 +1421,7 @@
      - string
      - ``"cilium"``
    * - :spelling:ignore:`encryption.ztunnel.spire.install.server.controllerManager.image`
-     - Stable upstream SPIRE controller-manager image. The chart enables only Static reconciliation; keep the embedded CRD and registration ownership compatible when overriding this image.
+     - Stable upstream SPIRE controller-manager image. The chart enables only Static reconciliation; keep the packaged CRD and registration ownership compatible when overriding this image.
      - object
      - ``{"digest":"sha256:4d2e7d0f46535190a0fb6b276db44b8b3fd9376b9f42e58c643ba407a3e5e15e","override":null,"pullPolicy":"Always","repository":"ghcr.io/spiffe/spire-controller-manager","tag":"0.8.1","useDigest":true}``
    * - :spelling:ignore:`encryption.ztunnel.spire.install.server.controllerManager.resources`

@@ -1,0 +1,11 @@
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterStaticEntry
+metadata:
+  name: spire-bootstrap-agent
+spec:
+  spiffeID: {{ include "cilium.spire.agentID" . | quote }}
+  parentID: {{ printf "spiffe://%s/spire/server" .Values.encryption.ztunnel.spire.trustDomain | quote }}
+  selectors:
+    - {{ printf "k8s_psat:cluster:%s" .Values.cluster.name | quote }}
+    - {{ printf "k8s_psat:agent_ns:%s" .Values.encryption.ztunnel.spire.install.namespace | quote }}
+    - {{ printf "k8s_psat:agent_sa:%s" .Values.encryption.ztunnel.spire.install.agent.serviceAccount.name | quote }}

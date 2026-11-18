@@ -15,6 +15,7 @@ import (
 
 	"github.com/cilium/hive/cell"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apiextensionsclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/typed/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -48,6 +49,7 @@ type CRDClient struct {
 	entryCfg    SpireEntryConfig
 	logger      *slog.Logger
 	crds        apiextensionsclient.CustomResourceDefinitionInterface
+	desiredCRD  *apiextensionsv1.CustomResourceDefinition
 	bootstraps  []*unstructured.Unstructured
 	initialized chan struct{}
 }
@@ -62,8 +64,15 @@ func newCRDClient(params params) (*CRDClient, error) {
 	if _, err := spiffeid.TrustDomainFromString(params.ClientConfig.SpiffeTrustDomain); err != nil {
 		return nil, fmt.Errorf("invalid SPIRE CRD trust domain: %w", err)
 	}
-	bootstraps, alias, err := parseBootstrapEntries(params.ClientConfig)
+	desiredCRD, err := loadStaticEntryCRD(params.BootstrapFiles)
 	if err != nil {
+		return nil, err
+	}
+	bootstraps, alias, err := loadBootstrapEntries(params.BootstrapFiles, params.ClientConfig.SpiffeTrustDomain)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateBootstrapSchema(desiredCRD, bootstraps); err != nil {
 		return nil, err
 	}
 	// HA workloads are parented to the validated SPIRE agent node alias.
@@ -79,6 +88,7 @@ func newCRDClient(params params) (*CRDClient, error) {
 		entryCfg:    entryCfg,
 		logger:      params.Logger,
 		crds:        params.K8sClient.ApiextensionsV1().CustomResourceDefinitions(),
+		desiredCRD:  desiredCRD,
 		bootstraps:  bootstraps,
 		initialized: make(chan struct{}),
 	}

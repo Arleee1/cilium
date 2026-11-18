@@ -5,12 +5,14 @@ package spire
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
+	"github.com/cilium/hive/cell"
 	"github.com/cilium/hive/hivetest"
 	"github.com/stretchr/testify/require"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -23,32 +25,48 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	ztunnel "github.com/cilium/cilium/operator/pkg/ztunnel/config"
+	clienttest "github.com/cilium/cilium/pkg/k8s/client/testutils"
 )
 
-func testBootstrapConfig(t *testing.T, domain string) ClientConfig {
+func testBootstrapFiles(t *testing.T, domain string) fstest.MapFS {
 	t.Helper()
-	alias := "spiffe://" + domain + "/ns/cilium-spire/sa/spire-agent"
-	entries := []bootstrapEntry{
-		{Name: "spire-bootstrap-agent", Spec: bootstrapEntrySpec{
-			SPIFFEID: alias, ParentID: "spiffe://" + domain + "/spire/server",
-			Selectors: []string{"k8s_psat:agent_ns:cilium-spire", "k8s_psat:agent_sa:spire-agent"},
-		}},
-		{Name: "spire-bootstrap-ztunnel", Spec: bootstrapEntrySpec{
-			SPIFFEID: "spiffe://" + domain + "/ztunnel", ParentID: alias,
-			Selectors: []string{"k8s:ns:kube-system", "k8s:sa:ztunnel-cilium"},
-		}},
-	}
-	data, err := json.Marshal(entries)
+	const agent = `apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterStaticEntry
+metadata:
+  name: spire-bootstrap-agent
+spec:
+  spiffeID: spiffe://DOMAIN/ns/cilium-spire/sa/spire-agent
+  parentID: spiffe://DOMAIN/spire/server
+  selectors:
+    - k8s_psat:cluster:default
+    - k8s_psat:agent_ns:cilium-spire
+    - k8s_psat:agent_sa:spire-agent
+`
+	const ztunnel = `apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterStaticEntry
+metadata:
+  name: spire-bootstrap-ztunnel
+spec:
+  spiffeID: spiffe://DOMAIN/ztunnel
+  parentID: spiffe://DOMAIN/ns/cilium-spire/sa/spire-agent
+  selectors:
+    - k8s:ns:kube-system
+    - k8s:sa:ztunnel-cilium
+`
+	crd, err := os.ReadFile("../../../../install/kubernetes/cilium/files/spire/bootstrap/clusterstaticentries.yaml")
 	require.NoError(t, err)
-	cfg := defaultClientConfig
-	cfg.SpiffeTrustDomain = domain
-	cfg.BootstrapEntries = string(data)
-	return cfg
+	return fstest.MapFS{
+		"clusterstaticentries.yaml": {Data: crd},
+		"agent.yaml":                {Data: []byte(strings.ReplaceAll(agent, "DOMAIN", domain))},
+		"ztunnel.yaml":              {Data: []byte(strings.ReplaceAll(ztunnel, "DOMAIN", domain))},
+	}
 }
 
 func establishedCRD(t *testing.T) *apiextensionsv1.CustomResourceDefinition {
 	t.Helper()
-	crd, err := staticEntryCRD()
+	crd, err := loadStaticEntryCRD(testBootstrapFiles(t, "spiffe.cilium"))
 	require.NoError(t, err)
 	crd.Status.Conditions = []apiextensionsv1.CustomResourceDefinitionCondition{
 		{Type: apiextensionsv1.NamesAccepted, Status: apiextensionsv1.ConditionTrue},
@@ -59,7 +77,10 @@ func establishedCRD(t *testing.T) *apiextensionsv1.CustomResourceDefinition {
 
 func haTestClient(t *testing.T, crd *apiextensionsv1.CustomResourceDefinition) (*CRDClient, *apiextensionsfake.Clientset, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
-	entries, alias, err := parseBootstrapEntries(testBootstrapConfig(t, "spiffe.cilium"))
+	files := testBootstrapFiles(t, "spiffe.cilium")
+	desiredCRD, err := loadStaticEntryCRD(files)
+	require.NoError(t, err)
+	entries, alias, err := loadBootstrapEntries(files, "spiffe.cilium")
 	require.NoError(t, err)
 	var objects []runtime.Object
 	if crd != nil {
@@ -71,7 +92,7 @@ func haTestClient(t *testing.T, crd *apiextensionsv1.CustomResourceDefinition) (
 	cfg.ParentID = alias.Path()
 	return &CRDClient{
 		client: dynamic.Resource(clusterStaticEntryGVR), crds: extensions.ApiextensionsV1().CustomResourceDefinitions(),
-		logger: hivetest.Logger(t), bootstraps: entries, initialized: make(chan struct{}),
+		logger: hivetest.Logger(t), desiredCRD: desiredCRD, bootstraps: entries, initialized: make(chan struct{}),
 		trustDomain: "spiffe.cilium", entryCfg: cfg,
 	}, extensions, dynamic
 }
@@ -192,9 +213,9 @@ func TestHAStartupCRDErrors(t *testing.T) {
 		name, want string
 		change     func(*apiextensionsv1.CustomResourceDefinition)
 	}{
-		{"schema conflict", "differs from the embedded schema", func(crd *apiextensionsv1.CustomResourceDefinition) { crd.Spec.Versions[0].Schema = nil }},
-		{"unserved version", "differs from the embedded schema", func(crd *apiextensionsv1.CustomResourceDefinition) { crd.Spec.Versions[0].Served = false }},
-		{"wrong scope", "differs from the embedded schema", func(crd *apiextensionsv1.CustomResourceDefinition) { crd.Spec.Scope = apiextensionsv1.NamespaceScoped }},
+		{"schema conflict", "differs from the mounted schema", func(crd *apiextensionsv1.CustomResourceDefinition) { crd.Spec.Versions[0].Schema = nil }},
+		{"unserved version", "differs from the mounted schema", func(crd *apiextensionsv1.CustomResourceDefinition) { crd.Spec.Versions[0].Served = false }},
+		{"wrong scope", "differs from the mounted schema", func(crd *apiextensionsv1.CustomResourceDefinition) { crd.Spec.Scope = apiextensionsv1.NamespaceScoped }},
 		{"deleting", "being deleted", func(crd *apiextensionsv1.CustomResourceDefinition) { now := metav1.Now(); crd.DeletionTimestamp = &now }},
 		{"name conflict", "names not accepted", func(crd *apiextensionsv1.CustomResourceDefinition) {
 			crd.Status.Conditions[0].Status = apiextensionsv1.ConditionFalse
@@ -292,35 +313,51 @@ func TestHAStartupCancellationAndBootstrapRBAC(t *testing.T) {
 	}
 }
 
-func TestBootstrapConfigValidation(t *testing.T) {
-	cfg := testBootstrapConfig(t, "spiffe.cilium")
-	for _, bad := range []string{
-		"", "null", "[]", "{}", cfg.BootstrapEntries + " []",
-		strings.Replace(cfg.BootstrapEntries, `"name":`, `"unknown":true,"name":`, 1),
-		strings.Replace(cfg.BootstrapEntries, `"spiffeID":`, `"admin":true,"spiffeID":`, 1),
-		strings.Replace(cfg.BootstrapEntries, "spire-bootstrap-agent", "Bad_Name", 1),
-		strings.Replace(cfg.BootstrapEntries, "spiffe://spiffe.cilium/spire/server", "spiffe://other.test/spire/server", 1),
-		strings.ReplaceAll(cfg.BootstrapEntries, "spiffe://spiffe.cilium", "spiffe://other.test"),
-		strings.Replace(cfg.BootstrapEntries, "k8s_psat:agent_ns:cilium-spire", "k8s_psat:cluster:other", 1),
-		strings.Replace(cfg.BootstrapEntries, "k8s:sa:ztunnel-cilium", "k8s:pod-name:ztunnel", 1),
-		strings.Replace(cfg.BootstrapEntries, "spire-bootstrap-ztunnel", "spire-bootstrap-agent", 1),
-		strings.Replace(cfg.BootstrapEntries, `"spiffeID":`, `"className":"other","spiffeID":`, 1),
+func TestBootstrapFileValidation(t *testing.T) {
+	const domain = "test.cilium"
+	for _, tt := range []struct{ name, file, from, to string }{
+		{"missing agent", "agent.yaml", "", ""},
+		{"missing ztunnel", "ztunnel.yaml", "", ""},
+		{"missing CRD", "clusterstaticentries.yaml", "", ""},
+		{"wrong CRD", "clusterstaticentries.yaml", "clusterstaticentries.spire.spiffe.io", "other.spire.spiffe.io"},
+		{"wrong CRD scope", "clusterstaticentries.yaml", "scope: Cluster", "scope: Namespaced"},
+		{"unserved version", "clusterstaticentries.yaml", "served: true", "served: false"},
+		{"malformed schema", "clusterstaticentries.yaml", "type: object", "type: ["},
+		{"schema incompatible with entries", "clusterstaticentries.yaml", "type: array", "type: string"},
+		{"schema would prune selectors", "clusterstaticentries.yaml", "selectors:", "other:"},
+		{"malformed", "ztunnel.yaml", "spec:", "spec: ["},
+		{"duplicate key", "agent.yaml", "spec:", "spec: {}\nspec:"},
+		{"second document", "ztunnel.yaml", "k8s:sa:ztunnel-cilium", "k8s:sa:ztunnel-cilium\n---\n{}"},
+		{"wrong kind", "ztunnel.yaml", "ClusterStaticEntry", "ClusterSPIFFEID"},
+		{"wrong version", "agent.yaml", "v1alpha1", "v1"},
+		{"wrong name", "ztunnel.yaml", "spire-bootstrap-ztunnel", "spire-bootstrap-agent"},
+		{"namespace on cluster-scoped entry", "ztunnel.yaml", "  name:", "  namespace: default\n  name:"},
+		{"wrong trust domain", "agent.yaml", domain, "other.test"},
+		{"wrong agent parent", "agent.yaml", "/spire/server", "/other"},
+		{"wrong agent selector", "agent.yaml", "agent_ns:cilium-spire", "agent_ns:other"},
+		{"missing cluster selector", "agent.yaml", "    - k8s_psat:cluster:default\n", ""},
+		{"wrong ztunnel identity", "ztunnel.yaml", "/ztunnel", "/other"},
+		{"mismatched parent", "ztunnel.yaml", "/sa/spire-agent", "/sa/other"},
+		{"wrong ztunnel selector", "ztunnel.yaml", "k8s:sa:", "k8s:pod-name:"},
+		{"extra privilege", "ztunnel.yaml", "spec:", "spec:\n  admin: true"},
 	} {
-		t.Run(bad, func(t *testing.T) {
-			invalid := cfg
-			invalid.BootstrapEntries = bad
-			_, _, err := parseBootstrapEntries(invalid)
-			require.Error(t, err)
+		t.Run(tt.name, func(t *testing.T) {
+			files := testBootstrapFiles(t, domain)
+			if tt.from == "" {
+				delete(files, tt.file)
+			} else {
+				f := files[tt.file]
+				f.Data = []byte(strings.ReplaceAll(string(f.Data), tt.from, tt.to))
+			}
+			log := hivetest.Logger(t)
+			_, cs := clienttest.NewFakeClientset(log)
+			registration, err := NewClient(params{
+				Logger: log, K8sClient: cs, Lifecycle: &cell.DefaultLifecycle{},
+				ClientConfig: ClientConfig{SpiffeTrustDomain: domain, HAEnabled: true}, BootstrapFiles: files,
+				ZtunnelConfig: ztunnel.Config{EnableZTunnel: true, CAType: ztunnel.CATypeSpire},
+			})
+			require.ErrorContains(t, err, tt.file)
+			require.Nil(t, registration, "invalid files must not create a client or fall back to the Entry API")
 		})
 	}
-	var entries []bootstrapEntry
-	require.NoError(t, json.Unmarshal([]byte(cfg.BootstrapEntries), &entries))
-	entries[0].Spec.Selectors = append(entries[0].Spec.Selectors, "k8s_psat:cluster:lab-test")
-	data, err := json.Marshal(entries)
-	require.NoError(t, err)
-	cfg.BootstrapEntries = string(data)
-	objects, _, err := parseBootstrapEntries(cfg)
-	require.NoError(t, err)
-	require.Len(t, objects, 2)
-	require.Len(t, objects[0].Object["spec"].(map[string]any)["selectors"], 3)
 }

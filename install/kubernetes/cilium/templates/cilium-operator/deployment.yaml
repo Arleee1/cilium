@@ -45,6 +45,9 @@ spec:
   template:
     metadata:
       annotations:
+        {{- if .Values.encryption.ztunnel.spire.ha.enabled }}
+        checksum/spire-bootstrap: {{ include (print $.Template.BasePath "/cilium-operator/spire-bootstrap-configmap.yaml") . | sha256sum | quote }}
+        {{- end }}
         {{- if .Values.operator.rollOutPods }}
         # ensure pods roll when configmap updates
         cilium.io/cilium-configmap-checksum: {{ include (print $.Template.BasePath "/cilium-configmap.yaml") . | sha256sum | quote }}
@@ -92,7 +95,7 @@ spec:
         - --config-dir=/tmp/cilium/config-map
         - --debug=$(CILIUM_DEBUG)
         {{- if .Values.encryption.ztunnel.spire.ha.enabled }}
-        - {{ printf "--mesh-auth-spire-ha-bootstrap-entries=%s" (include "cilium.spire.bootstrapEntries" .) | quote }}
+        - --mesh-auth-spire-ha-enabled
         {{- end }}
         {{- with .Values.operator.extraArgs }}
         {{- toYaml . | trim | nindent 8 }}
@@ -235,6 +238,11 @@ spec:
         - name: cilium-config-path
           mountPath: /tmp/cilium/config-map
           readOnly: true
+        {{- if .Values.encryption.ztunnel.spire.ha.enabled }}
+        - name: spire-bootstrap
+          mountPath: /etc/cilium/spire-bootstrap
+          readOnly: true
+        {{- end }}
         {{- if .Values.etcd.enabled }}
         - name: etcd-config-path
           mountPath: /var/lib/etcd-config
@@ -335,6 +343,11 @@ spec:
       - name: cilium-config-path
         configMap:
           name: cilium-config
+      {{- if .Values.encryption.ztunnel.spire.ha.enabled }}
+      - name: spire-bootstrap
+        configMap:
+          name: cilium-operator-spire-bootstrap
+      {{- end }}
       {{- if .Values.etcd.enabled }}
       # To read the etcd config stored in config maps
       - name: etcd-config-path

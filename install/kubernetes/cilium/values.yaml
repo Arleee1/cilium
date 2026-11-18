@@ -1407,7 +1407,7 @@ encryption:
             # no prefix cleanup is enabled by this chart.
             entryIDPrefix: cilium
             # -- Stable upstream SPIRE controller-manager image. The chart enables only
-            # Static reconciliation; keep the embedded CRD and registration ownership
+            # Static reconciliation; keep the packaged CRD and registration ownership
             # compatible when overriding this image.
             image:
               # @schema
