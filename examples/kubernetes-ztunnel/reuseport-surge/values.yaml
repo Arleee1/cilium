@@ -1,0 +1,39 @@
+# Demo-only settings. The driver supplies the target API, pod CIDR, slot and helper volume.
+operator:
+  replicas: 1
+envoy:
+  enabled: false
+kubeProxyReplacement: false
+ipam:
+  mode: cluster-pool
+encryption:
+  enabled: true
+  type: ztunnel
+  ztunnel:
+    ca:
+      type: internal
+    podAnnotations:
+      demo.cilium.io/ztunnel-reuseport: enabled
+    minReadySeconds: 35
+    terminationGracePeriodSeconds: 240
+    updateStrategy:
+      type: RollingUpdate
+      rollingUpdate:
+        maxSurge: 1
+        maxUnavailable: 0
+    readinessProbe:
+      initialDelaySeconds: 1
+      periodSeconds: 2
+      failureThreshold: 1
+    extraEnv:
+      - {name: INPOD_PORT_REUSE, value: "true"}
+      - {name: LOG_FORMAT, value: json}
+      - {name: CONNECTION_TERMINATION_DEADLINE, value: 120s}
+      - {name: POOL_UNUSED_RELEASE_TIMEOUT, value: 50ms}
+      - name: POD_UID
+        valueFrom:
+          fieldRef:
+            fieldPath: metadata.uid
+    extraVolumeMounts:
+      - {name: demo-tool, mountPath: /demo, readOnly: true}
+      - {name: demo-state, mountPath: /handoff}

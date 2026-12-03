@@ -1,4 +1,5 @@
 {{- if and .Values.encryption.enabled (eq .Values.encryption.type "ztunnel") }}
+{{- $surgeDemo := eq (get (.Values.encryption.ztunnel.podAnnotations | default dict) "demo.cilium.io/ztunnel-reuseport") "enabled" }}
 ---
 kind: DaemonSet
 apiVersion: apps/v1
@@ -40,7 +41,9 @@ spec:
         app: ztunnel-cilium
         app.kubernetes.io/part-of: cilium
         app.kubernetes.io/name: ztunnel-cilium
+        {{- if not $surgeDemo }}
         helm.sh/chart: {{ include "cilium.chart" . }}
+        {{- end }}
         {{- with .Values.commonLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -58,9 +61,13 @@ spec:
         - name: istio-proxy
           image: {{ include "cilium.image" .Values.encryption.ztunnel.image | quote }}
           imagePullPolicy: {{ .Values.encryption.ztunnel.image.pullPolicy }}
+          {{- if $surgeDemo }}
+          command: ["/demo/ctl", "start"]
+          {{- else }}
           args:
             - proxy
             - ztunnel
+          {{- end }}
           env:
             - name: XDS_ADDRESS
               value: "https://localhost:15012"
@@ -73,7 +80,7 @@ spec:
             - name: ISTIO_META_DNS_CAPTURE
               value: "false"
             - name: INPOD_UDS
-              value: "/var/run/cilium/ztunnel.sock"
+              value: {{ ternary "/handoff/enroll.sock" "/var/run/cilium/ztunnel.sock" $surgeDemo | quote }}
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
@@ -89,12 +96,23 @@ spec:
             {{- with .Values.encryption.ztunnel.extraEnv }}
             {{- toYaml . | trim | nindent 12 }}
             {{- end }}
+          {{- if $surgeDemo }}
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/demo/ctl", "prestop"]
+          {{- end }}
           readinessProbe:
+            {{- if $surgeDemo }}
+            exec:
+              command: ["/demo/ctl", "ready"]
+            {{- else }}
             httpGet:
               path: /healthz/ready
               port: {{ .Values.encryption.ztunnel.healthPort }}
               host: "127.0.0.1"
               scheme: HTTP
+            {{- end }}
             initialDelaySeconds: {{ .Values.encryption.ztunnel.readinessProbe.initialDelaySeconds }}
             periodSeconds: {{ .Values.encryption.ztunnel.readinessProbe.periodSeconds }}
             failureThreshold: {{ .Values.encryption.ztunnel.readinessProbe.failureThreshold }}
