@@ -1,4 +1,15 @@
+{{- /* This file was not reviewed by a human before submission */ -}}
 {{- if and .Values.encryption.enabled (eq .Values.encryption.type "ztunnel") }}
+{{- $surgeDemo := eq (get (.Values.encryption.ztunnel.podAnnotations | default dict) "demo.cilium.io/ztunnel-reuseport") "enabled" }}
+{{- $drain := dig "drainTimeoutSeconds" 60 .Values.encryption.ztunnel }}
+{{- $grace := .Values.encryption.ztunnel.terminationGracePeriodSeconds }}
+{{- if $surgeDemo }}
+{{- if not (regexMatch "^[1-9][0-9]*$" (toString $drain)) }}
+{{- fail "encryption.ztunnel.drainTimeoutSeconds must be a positive integer" }}
+{{- end }}
+{{- /* preStop can wait 100 seconds before SIGTERM; reserve another 10 for process exit. */}}
+{{- $grace = max $grace (add 110 $drain) }}
+{{- end }}
 ---
 kind: DaemonSet
 apiVersion: apps/v1
@@ -40,7 +51,9 @@ spec:
         app: ztunnel-cilium
         app.kubernetes.io/part-of: cilium
         app.kubernetes.io/name: ztunnel-cilium
+        {{- if not $surgeDemo }}
         helm.sh/chart: {{ include "cilium.chart" . }}
+        {{- end }}
         {{- with .Values.commonLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -58,10 +71,18 @@ spec:
         - name: istio-proxy
           image: {{ include "cilium.image" .Values.encryption.ztunnel.image | quote }}
           imagePullPolicy: {{ .Values.encryption.ztunnel.image.pullPolicy }}
+          {{- if $surgeDemo }}
+          command: ["/demo/ctl", "start"]
+          {{- else }}
           args:
             - proxy
             - ztunnel
+          {{- end }}
           env:
+            {{- if $surgeDemo }}
+            - name: CONNECTION_TERMINATION_DEADLINE
+              value: {{ printf "%vs" $drain | quote }}
+            {{- end }}
             - name: XDS_ADDRESS
               value: "https://localhost:15012"
             - name: XDS_ROOT_CA
@@ -73,7 +94,7 @@ spec:
             - name: ISTIO_META_DNS_CAPTURE
               value: "false"
             - name: INPOD_UDS
-              value: "/var/run/cilium/ztunnel.sock"
+              value: {{ ternary "/handoff/enroll.sock" "/var/run/cilium/ztunnel.sock" $surgeDemo | quote }}
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
@@ -89,12 +110,23 @@ spec:
             {{- with .Values.encryption.ztunnel.extraEnv }}
             {{- toYaml . | trim | nindent 12 }}
             {{- end }}
+          {{- if $surgeDemo }}
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/demo/ctl", "prestop"]
+          {{- end }}
           readinessProbe:
+            {{- if $surgeDemo }}
+            exec:
+              command: ["/demo/ctl", "ready"]
+            {{- else }}
             httpGet:
               path: /healthz/ready
               port: {{ .Values.encryption.ztunnel.healthPort }}
               host: "127.0.0.1"
               scheme: HTTP
+            {{- end }}
             initialDelaySeconds: {{ .Values.encryption.ztunnel.readinessProbe.initialDelaySeconds }}
             periodSeconds: {{ .Values.encryption.ztunnel.readinessProbe.periodSeconds }}
             failureThreshold: {{ .Values.encryption.ztunnel.readinessProbe.failureThreshold }}
@@ -144,7 +176,7 @@ spec:
       {{- end }}
       priorityClassName: {{ include "cilium.priorityClass" (list $ .Values.encryption.ztunnel.priorityClassName "system-node-critical") }}
       restartPolicy: Always
-      terminationGracePeriodSeconds: {{ .Values.encryption.ztunnel.terminationGracePeriodSeconds }}
+      terminationGracePeriodSeconds: {{ $grace }}
       {{- if .Values.serviceAccounts.ztunnel.create }}
       serviceAccountName: {{ .Values.serviceAccounts.ztunnel.name | quote }}
       automountServiceAccountToken: {{ .Values.serviceAccounts.ztunnel.automount }}
