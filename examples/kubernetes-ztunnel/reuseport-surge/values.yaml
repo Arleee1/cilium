@@ -1,3 +1,4 @@
+# This file was not reviewed by a human before submission
 # Demo-only settings. The driver supplies the target API, pod CIDR, slot and helper volume.
 operator:
   replicas: 1
@@ -15,7 +16,7 @@ encryption:
     podAnnotations:
       demo.cilium.io/ztunnel-reuseport: enabled
     minReadySeconds: 35
-    terminationGracePeriodSeconds: 240
+    # drainTimeoutSeconds: 60  # Native SIGTERM-to-forced-close budget.
     updateStrategy:
       type: RollingUpdate
       rollingUpdate:
@@ -28,7 +29,6 @@ encryption:
     extraEnv:
       - {name: INPOD_PORT_REUSE, value: "true"}
       - {name: LOG_FORMAT, value: json}
-      - {name: CONNECTION_TERMINATION_DEADLINE, value: 120s}
       - {name: POOL_UNUSED_RELEASE_TIMEOUT, value: 50ms}
       - name: POD_UID
         valueFrom:

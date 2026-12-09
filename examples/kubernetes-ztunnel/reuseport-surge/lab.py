@@ -1,3 +1,4 @@
+# This file was not reviewed by a human before submission
 # SPDX-License-Identifier: Apache-2.0
 """Build release charts and operate on an explicitly identified disposable cluster."""
 import base64
@@ -138,7 +139,11 @@ def prepare(version, slot, bootstrap, offline=False):
     vals = LAB / f"slot-{slot}.yaml"
     vals.write_text(yaml.safe_dump(cfg))
     pkg = chart(version)
-    args = ["-n", "kube-system", "-f", str(vals), "--show-only", TEMPLATE]
+    overrides = []
+    if "SURGE_DRAIN_SECONDS" in os.environ:
+        overrides = ["--set", "encryption.ztunnel.drainTimeoutSeconds=" + os.environ["SURGE_DRAIN_SECONDS"]]
+    seconds = int(os.environ.get("SURGE_DRAIN_SECONDS", zt.get("drainTimeoutSeconds", 60)))
+    args = ["-n", "kube-system", "-f", str(vals), *overrides, "--show-only", TEMPLATE]
     ds = yaml.safe_load(run("helm", "template", "cilium", str(pkg), *args))
     p = ds["spec"]["template"]
     c = p["spec"]["containers"][0]
@@ -146,7 +151,9 @@ def prepare(version, slot, bootstrap, offline=False):
          "helm.sh/chart" not in p["metadata"]["labels"] and c["command"] == ["/demo/ctl", "start"] and
          c["readinessProbe"]["exec"]["command"] == ["/demo/ctl", "ready"] and
          c["lifecycle"]["preStop"]["exec"]["command"] == ["/demo/ctl", "prestop"] and
-         p["spec"]["terminationGracePeriodSeconds"] == 240 and ds["spec"]["minReadySeconds"] == 35 and
+         [v["value"] for v in c["env"] if v["name"] == "CONNECTION_TERMINATION_DEADLINE"] == [f"{seconds}s"] and
+         p["spec"]["terminationGracePeriodSeconds"] == max(110 + seconds, zt.get("terminationGracePeriodSeconds", 30)) and
+         ds["spec"]["minReadySeconds"] == 35 and
          ds["spec"]["updateStrategy"]["rollingUpdate"] == {"maxSurge": 1, "maxUnavailable": 0},
          "unexpected demo rendering")
     if offline:
@@ -154,7 +161,7 @@ def prepare(version, slot, bootstrap, offline=False):
         need(run("helm","template","cilium",str(pkg),*off) ==
              run("helm","template","cilium",str(stock_chart(version)),*off),
              "opt-out rendering differs from upstream")
-    return ["cilium", str(pkg), *H, "-f", str(vals)]
+    return ["cilium", str(pkg), *H, "-f", str(vals), *overrides]
 
 
 def podlist():
