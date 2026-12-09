@@ -1,3 +1,4 @@
+<!-- This file was not reviewed by a human before submission -->
 # Staged ztunnel replacement with SO_REUSEPORT
 
 This two-node demo upgrades the published Cilium agent binaries from 1.20.4 to
@@ -41,8 +42,8 @@ bash demo.sh setup && bash demo.sh run
 ```
 
 `run` verifies application receipts and HBONE records in both directions. From
-a healthy .5 deployment, run `bash demo.sh deadline` to deliberately keep one
-connection alive past its old proxy's 120-second drain deadline. Expect that
+a healthy .4 or .5 deployment, run `bash demo.sh deadline` to deliberately keep one
+connection alive past its old proxy's drain deadline (60 seconds by default). Expect that
 socket to disconnect without a reconnect; the control stream closes normally
 and fresh traffic continues. `bash demo.sh reset && bash demo.sh run` replays
 the version upgrade. Reset is **interruptible maintenance**, not an upgrade
@@ -61,8 +62,9 @@ technique. Never run two drivers against the same cluster concurrently.
    namespace during this hold.
 3. Admit the new process. Verify distinct old/new socket inodes at the same
    workload listen addresses, then allow the old process to drain. The bounded
-   preStop and native drain limits are shorter in total than the pod's 240-second
-   termination grace. The test attributes fresh connections during drain to the
+   preStop (at most 100 seconds) ends before SIGTERM starts the native drain.
+   The pod grace is at least 100 seconds plus the drain plus 10 seconds for exit.
+   The test attributes fresh connections during drain to the
    replacement, and existing streams to the old process through voluntary close.
 
 Look in `$SURGE_STATE/runs/<id>` for the per-run verification result, phase
@@ -72,6 +74,16 @@ HBONE can multiplex streams. This is a fixed-workload demo with explicit gates,
 not an autonomous production upgrade controller. After a steady-state pod
 recreation `bash demo.sh recover` can re-admit a warmed pod; it refuses to
 operate during an overlapping rollout.
+
+Set `--set encryption.ztunnel.drainTimeoutSeconds=35` to change the native
+timeout in seconds for the staged demo only. This is a startup setting: it
+affects the new pods when they next retire, not a drain already in progress.
+To test both settings, start with `setup` without an override. Then run
+`SURGE_DRAIN_SECONDS=35 bash demo.sh deadline` twice. The driver passes the
+Helm override for the replacements. The first run retires the default (60s)
+generation; the second retires the 35s generation. The verifier checks the
+old process's admin config, forced-drain log, client EOF, kubelet-reported
+container finish time and exit code, remaining pod grace, and fresh traffic.
 
 The driver leaves the installation running. Destroy only your disposable
 cluster when finished. Keep the private state directory out of version control.
