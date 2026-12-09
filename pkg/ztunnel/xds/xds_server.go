@@ -1,13 +1,19 @@
+// This file was not reviewed by a human before submission
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
 
 package xds
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"net"
+	"os"
+	"path/filepath"
+	"sync"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/keepalive"
@@ -33,6 +39,7 @@ const (
 	// xdsTypeURLAuthorization is the type URL signaling a subscription to
 	// authorization policies.
 	xdsTypeURLAuthorization = "type.googleapis.com/istio.security.Authorization"
+	controlSocket           = "/var/run/cilium/ztunnel-control/grpc.sock"
 )
 
 var _ v3.AggregatedDiscoveryServiceServer = (*Server)(nil)
@@ -43,17 +50,19 @@ var _ v3.AggregatedDiscoveryServiceServer = (*Server)(nil)
 // certificate-signing handler lives in pkg/ztunnel/ca; Server registers it on
 // the same gRPC server alongside the ADS handler.
 type Server struct {
-	l                         net.Listener
 	g                         *grpc.Server
 	log                       *slog.Logger
 	epManager                 endpointmanager.EndpointManager
 	k8sCiliumEndpointsWatcher *watchers.K8sCiliumEndpointsWatcher
 	db                        *statedb.DB
 	enrolledNamespaceTable    statedb.RWTable[*table.EnrolledNamespace]
-	// endpointEventChan is shared across streams. Overlapping sends during
-	// ztunnel reconnect are safe since xDS upserts are idempotent.
-	endpointEventChan chan *EndpointEvent
-	metrics           *Metrics
+	endpointEventChan         chan *EndpointEvent
+	mu                        sync.Mutex
+	subscribers               map[chan *EndpointEvent]context.CancelFunc
+	stopped                   bool
+	stop                      chan struct{}
+	wg                        sync.WaitGroup
+	metrics                   *Metrics
 	v3.UnimplementedAggregatedDiscoveryServiceServer
 }
 
@@ -71,6 +80,8 @@ func newServer(
 		k8sCiliumEndpointsWatcher: k8sCiliumEndpointsWatcher,
 		epManager:                 EPManager,
 		endpointEventChan:         make(chan *EndpointEvent, endpointEventChanBufferSize),
+		subscribers:               make(map[chan *EndpointEvent]context.CancelFunc),
+		stop:                      make(chan struct{}),
 		db:                        db,
 		enrolledNamespaceTable:    enrolledNamespaceTable,
 		metrics:                   metrics,
@@ -121,18 +132,79 @@ func (x *Server) Serve() error {
 	pb.RegisterIstioCertificateServiceServer(x.g, caSrv)
 	v3.RegisterAggregatedDiscoveryServiceServer(x.g, x)
 
-	x.l, err = net.Listen("tcp", "127.0.0.1:15012")
+	legacy, err := net.Listen("tcp", "127.0.0.1:15012")
 	if err != nil {
 		return err
 	}
+	local, err := listenControlSocket(controlSocket)
+	if err != nil {
+		legacy.Close()
+		return err
+	}
 
-	x.log.Info("zTunnel xDS server started")
-	go func() {
-		if err = x.g.Serve(x.l); err != nil {
-			x.log.Error("gRPC server error", logfields.Error, err)
-		}
-	}()
+	x.wg.Go(x.dispatch)
+	for _, listener := range []net.Listener{legacy, local} {
+		x.wg.Go(func() {
+			if err := x.g.Serve(listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+				x.log.Error("gRPC server error", logfields.Error, err)
+			}
+		})
+	}
 	return nil
+}
+
+func listenControlSocket(path string) (net.Listener, error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return nil, err
+	}
+	if fi, err := os.Lstat(path); err == nil {
+		if fi.Mode()&os.ModeSocket == 0 {
+			return nil, fmt.Errorf("refusing to replace non-socket file %s", path)
+		}
+		if err := os.Remove(path); err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		l.Close()
+		return nil, err
+	}
+	return l, nil
+}
+
+func (x *Server) dispatch() {
+	for {
+		select {
+		case <-x.stop:
+			return
+		case event, open := <-x.endpointEventChan:
+			if !open {
+				return
+			}
+			x.mu.Lock()
+			for ch, cancel := range x.subscribers {
+				select {
+				case ch <- event:
+				default:
+					// A client must resync rather than miss a namespace policy change.
+					x.log.Warn("Reconnecting stalled ztunnel discovery stream")
+					cancel()
+					delete(x.subscribers, ch)
+				}
+			}
+			x.mu.Unlock()
+		}
+	}
 }
 
 // GracefulStop halts the server gracefully, returning a nil error from the
@@ -141,7 +213,19 @@ func (x *Server) Serve() error {
 // This is useful to kill the server without producing a conflated error that
 // would occur when net.Listen() returns an error.
 func (x *Server) GracefulStop() {
-	x.g.GracefulStop()
+	x.mu.Lock()
+	if !x.stopped {
+		x.stopped = true
+		close(x.stop)
+		for _, cancel := range x.subscribers {
+			cancel()
+		}
+	}
+	x.mu.Unlock()
+	if x.g != nil {
+		x.g.GracefulStop()
+	}
+	x.wg.Wait()
 }
 
 func (x *Server) StreamAggregatedResources(stream v3.AggregatedDiscoveryService_StreamAggregatedResourcesServer) error {
@@ -170,10 +254,26 @@ func (x *Server) DeltaAggregatedResources(stream v3.AggregatedDiscoveryService_D
 		return stream.Context().Err()
 	}
 
+	ctx, cancel := context.WithCancel(stream.Context())
+	defer cancel()
+	events := make(chan *EndpointEvent, max(64, cap(x.endpointEventChan)))
+	x.mu.Lock()
+	if x.stopped {
+		x.mu.Unlock()
+		return context.Canceled
+	}
+	x.subscribers[events] = cancel
+	x.mu.Unlock()
+	defer func() {
+		x.mu.Lock()
+		delete(x.subscribers, events)
+		x.mu.Unlock()
+	}()
 	params := StreamProcessorParams{
+		StreamCtx:                 ctx,
 		Stream:                    stream,
 		StreamRecv:                make(chan *v3.DeltaDiscoveryRequest, 1),
-		EndpointEventRecv:         x.endpointEventChan,
+		EndpointEventRecv:         events,
 		K8sCiliumEndpointsWatcher: x.k8sCiliumEndpointsWatcher,
 		Log:                       x.log,
 		DB:                        x.db,
@@ -186,5 +286,5 @@ func (x *Server) DeltaAggregatedResources(stream v3.AggregatedDiscoveryService_D
 	// blocks until stream's context is killed.
 	sp.Start()
 
-	return stream.Context().Err()
+	return ctx.Err()
 }

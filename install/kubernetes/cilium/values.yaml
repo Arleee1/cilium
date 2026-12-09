@@ -1456,14 +1456,13 @@ encryption:
     # -- Minimum number of seconds for which a newly created ztunnel pod should be ready
     # before it is considered available.
     minReadySeconds: 0
-    # -- Replace ztunnel on one node at a time. The node's host listeners and
-    # enrollment socket are shared. New connections can be interrupted on that
-    # node until the replacement is ready.
+    # -- Start a replacement ztunnel and wait for its own readiness probe before
+    # retiring the old proxy. The two pods share enrolled workload listeners.
     updateStrategy:
       type: RollingUpdate
       rollingUpdate:
-        maxSurge: 0
-        maxUnavailable: 1
+        maxSurge: 1
+        maxUnavailable: 0
     # @schema
     # type: integer
     # minimum: 1

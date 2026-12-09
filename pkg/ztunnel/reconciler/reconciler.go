@@ -1,3 +1,4 @@
+// This file was not reviewed by a human before submission
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
 
@@ -187,10 +188,22 @@ func (ops *EnrollmentReconciler) Prune(ctx context.Context, txn statedb.ReadTxn,
 var _ reconciler.Operations[*table.EnrolledNamespace] = &EnrollmentReconciler{}
 
 // isZtunnelPod returns true if the endpoint is a ztunnel pod.
-// This checks for the "app=ztunnel-cilium" label that is set on ztunnel pods.
+// This checks for the "app=ztunnel-cilium" label that is set on ztunnel pods,
+// inspecting both Kubernetes pod metadata and Cilium security identity labels.
 func isZtunnelPod(ep *endpoint.Endpoint) bool {
-	labels := ep.GetLabels()
-	if label, ok := labels["k8s:app"]; ok {
+	if pod := ep.GetPod(); pod != nil {
+		if pod.Namespace == option.Config.K8sNamespace && pod.Labels["app"] == "ztunnel-cilium" {
+			for _, owner := range pod.OwnerReferences {
+				if owner.Controller != nil && *owner.Controller && owner.Kind == "DaemonSet" &&
+					owner.APIVersion == "apps/v1" && owner.Name == "ztunnel-cilium" {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	lbls := ep.GetLabels()
+	if label, ok := lbls["k8s:app"]; ok {
 		return label.Value == "ztunnel-cilium"
 	}
 	return false

@@ -1,3 +1,4 @@
+// This file was not reviewed by a human before submission
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
 
@@ -21,6 +22,7 @@ import (
 	"github.com/cilium/cilium/pkg/identity"
 	"github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2alpha1"
 	"github.com/cilium/cilium/pkg/k8s/resource"
+	slim_corev1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/api/core/v1"
 	slim_metav1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
 	"github.com/cilium/cilium/pkg/k8s/types"
 	"github.com/cilium/cilium/pkg/labels"
@@ -771,4 +773,38 @@ func TestEnrollmentReconciler_EndpointDeleted(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIsZtunnelPod(t *testing.T) {
+	previous := option.Config.K8sNamespace
+	option.Config.K8sNamespace = "kube-system"
+	t.Cleanup(func() { option.Config.K8sNamespace = previous })
+	epPodLabelsOnly := createTestEndpoint(2, "kube-system", "ztunnel-cilium-def", "/var/run/netns/ztunnel2")
+	pod := &slim_corev1.Pod{
+		ObjectMeta: slim_metav1.ObjectMeta{
+			Namespace: "kube-system",
+			Labels:    map[string]string{"app": "ztunnel-cilium"},
+		},
+	}
+	epPodLabelsOnly.SetPod(pod)
+	assert.False(t, isZtunnelPod(epPodLabelsOnly))
+	controller := true
+	pod.OwnerReferences = []slim_metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "DaemonSet", Name: "ztunnel-cilium", Controller: &controller}}
+	epPodLabelsOnly.SetPod(pod)
+	assert.True(t, isZtunnelPod(epPodLabelsOnly))
+	pod.Namespace = "workloads"
+	epPodLabelsOnly.SetPod(pod)
+	assert.False(t, isZtunnelPod(epPodLabelsOnly))
+
+	epLegacyKey := createTestEndpointWithLabels(
+		3, "kube-system", "ztunnel-cilium-ghi", "/var/run/netns/ztunnel3",
+		labels.Labels{"k8s:app": labels.NewLabel("app", "ztunnel-cilium", labels.LabelSourceK8s)},
+	)
+	assert.True(t, isZtunnelPod(epLegacyKey))
+
+	epRegularPod := createTestEndpointWithLabels(
+		4, "kube-system", "app-pod", "/var/run/netns/app",
+		labels.Map2Labels(map[string]string{"app": "nginx"}, labels.LabelSourceK8s),
+	)
+	assert.False(t, isZtunnelPod(epRegularPod))
 }
