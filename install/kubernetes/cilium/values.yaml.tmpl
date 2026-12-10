@@ -1483,8 +1483,18 @@ encryption:
     # -- Seconds after SIGTERM for existing ztunnel connections to finish before
     # they are forcibly closed. The proxy can exit earlier if no connections remain.
     drainTimeoutSeconds: 60
+    # @schema
+    # type: integer
+    # minimum: 1
+    # maximum: 2147483647
+    # @schema
+    # -- Maximum seconds a terminating ztunnel pod keeps serving, before SIGTERM
+    # starts its drain, while it waits for the Cilium agent to report another
+    # ready ztunnel pod on the node.
+    handoffTimeoutSeconds: 90
     # -- Minimum pod termination grace period. The chart reserves at least
-    # drainTimeoutSeconds plus five seconds so the proxy can exit before SIGKILL.
+    # `handoffTimeoutSeconds` plus `drainTimeoutSeconds` plus five seconds so
+    # the proxy can hand over and drain before SIGKILL.
     terminationGracePeriodSeconds: 30
     # -- Readiness probe configuration.
     readinessProbe:

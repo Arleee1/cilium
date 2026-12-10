@@ -1,6 +1,7 @@
 {{- /* This file was not reviewed by a human before submission */ -}}
 {{- if and .Values.encryption.enabled (eq .Values.encryption.type "ztunnel") }}
 {{- $drain := int64 (required "encryption.ztunnel.drainTimeoutSeconds must be a positive integer" .Values.encryption.ztunnel.drainTimeoutSeconds) }}
+{{- $handoff := int64 (required "encryption.ztunnel.handoffTimeoutSeconds must be a positive integer" .Values.encryption.ztunnel.handoffTimeoutSeconds) }}
 {{- range .Values.encryption.ztunnel.extraEnv }}
 {{- if eq .name "CONNECTION_TERMINATION_DEADLINE" }}
 {{- fail "set encryption.ztunnel.drainTimeoutSeconds instead of CONNECTION_TERMINATION_DEADLINE in extraEnv" }}
@@ -60,9 +61,40 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       dnsPolicy: ClusterFirst
-      # Keep the stock proxy's HTTPS bootstrap on pod loopback. TLS remains
-      # end-to-end to the agent; no CA or discovery service listens on the node IP.
       initContainers:
+        # Start the proxy only once the local agent has prepared its initial
+        # workload snapshot and serves handoff queries. Also provide the
+        # helper that delays the proxy's termination until a replacement is
+        # ready.
+        - name: agent-wait
+          image: {{ include "cilium.image" .Values.image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/usr/bin/cilium-ztunnel-handoff"]
+          args:
+            - wait-agent
+            - --install-dir=/opt/cilium-handoff
+            - --socket=/run/ztunnel-control/handoff.sock
+          env:
+            - name: CILIUM_HANDOFF_POD_UID
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.uid
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsUser: 0
+            capabilities:
+              drop: ["ALL"]
+          terminationMessagePolicy: FallbackToLogsOnError
+          volumeMounts:
+            - name: ztunnel-control
+              mountPath: /run/ztunnel-control
+              readOnly: true
+            - name: cilium-handoff
+              mountPath: /opt/cilium-handoff
+        # Keep the stock proxy's HTTPS bootstrap on pod loopback. TLS remains
+        # end-to-end to the agent; no CA or discovery service listens on the node IP.
         - name: control-transport
           restartPolicy: Always
           image: {{ include "cilium.image" .Values.image | quote }}
@@ -140,9 +172,23 @@ spec:
                   fieldPath: status.podIP
             - name: ISTIO_META_ENABLE_HBONE
               value: "true"
+            - name: CILIUM_HANDOFF_POD_UID
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.uid
             {{- with .Values.encryption.ztunnel.extraEnv }}
             {{- toYaml . | trim | nindent 12 }}
             {{- end }}
+          # Keep serving, and only start draining on SIGTERM, once another
+          # ztunnel pod on the node is ready to take over the enrolled workloads.
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /opt/cilium-handoff/cilium-ztunnel-handoff
+                  - prestop
+                  - {{ printf "--timeout=%ds" $handoff | quote }}
           readinessProbe:
             httpGet:
               path: /healthz/ready
@@ -180,6 +226,9 @@ spec:
             - mountPath: /etc/ztunnel
               name: cilium-ztunnel-secrets
               readOnly: true
+            - mountPath: /opt/cilium-handoff
+              name: cilium-handoff
+              readOnly: true
             {{- with .Values.encryption.ztunnel.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -197,7 +246,7 @@ spec:
       {{- end }}
       priorityClassName: {{ include "cilium.priorityClass" (list $ .Values.encryption.ztunnel.priorityClassName "system-node-critical") }}
       restartPolicy: Always
-      terminationGracePeriodSeconds: {{ max .Values.encryption.ztunnel.terminationGracePeriodSeconds (add $drain 5) }}
+      terminationGracePeriodSeconds: {{ max .Values.encryption.ztunnel.terminationGracePeriodSeconds (add $handoff $drain 5) }}
       {{- if .Values.serviceAccounts.ztunnel.create }}
       serviceAccountName: {{ .Values.serviceAccounts.ztunnel.name | quote }}
       automountServiceAccountToken: {{ .Values.serviceAccounts.ztunnel.automount }}
@@ -213,6 +262,8 @@ spec:
           hostPath:
             path: /var/run/cilium
             type: DirectoryOrCreate
+        - name: cilium-handoff
+          emptyDir: {}
         - name: cilium-ztunnel-secrets
           secret:
             secretName: cilium-ztunnel-secrets

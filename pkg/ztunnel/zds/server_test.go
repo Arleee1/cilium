@@ -11,19 +11,23 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/cilium/hive/hivetest"
+	"github.com/cilium/statedb"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
+	corev1 "k8s.io/api/core/v1"
 	apimachineryTypes "k8s.io/apimachinery/pkg/types"
 
 	fakeiptables "github.com/cilium/cilium/pkg/datapath/iptables/fake"
 	"github.com/cilium/cilium/pkg/endpoint"
 	slim_corev1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/api/core/v1"
 	slim_metav1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
+	k8sTables "github.com/cilium/cilium/pkg/k8s/tables"
 	"github.com/cilium/cilium/pkg/netns"
 	"github.com/cilium/cilium/pkg/testutils"
 	"github.com/cilium/cilium/pkg/ztunnel/config"
@@ -416,7 +420,7 @@ func TestPrivilegedZDSRollingUpdate(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func setupUnprivilegedZDSTestServer(t *testing.T, keepaliveInterval time.Duration) (*Server, string) {
+func setupUnprivilegedZDSTestServer(t *testing.T, keepaliveInterval time.Duration, opts ...func(*Server)) (*Server, string) {
 	t.Helper()
 
 	sockPath := filepath.Join(t.TempDir(), "ztunnel.sock")
@@ -431,13 +435,19 @@ func setupUnprivilegedZDSTestServer(t *testing.T, keepaliveInterval time.Duratio
 	srv := &Server{
 		l:                     l,
 		logger:                hivetest.Logger(t),
-		endpointCache:         make(map[uint16]*endpoint.Endpoint),
+		endpointCache:         make(map[uint16]enrolledEndpoint),
 		conns:                 make(map[uint64]*ztunnelConn),
 		initialSnapshotSeeded: make(chan struct{}),
 		metrics:               metrics,
+		iptables:              &fakeiptables.Runner{},
 		readWriteDeadline:     2 * time.Second,
 		keepaliveInterval:     keepaliveInterval,
 		checkAliveTimeout:     5 * time.Millisecond,
+		updateBufferSize:      defaultUpdateBufferSize,
+		updateEnqueueTimeout:  2 * time.Second,
+	}
+	for _, opt := range opts {
+		opt(srv)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -512,7 +522,10 @@ func TestZDSOverlappingConnections(t *testing.T) {
 	// and fans out DelWorkload to both overlapping connections.
 	vanished := newMockPodEndpoint(42, "uid-vanished", filepath.Join(t.TempDir(), "missing-netns"))
 	server.endpointCacheMutex.Lock()
-	server.endpointCache[vanished.GetID16()] = vanished
+	server.endpointCache[vanished.GetID16()] = enrolledEndpoint{
+		ep:       vanished,
+		workload: &pb.AddWorkload{Uid: "uid-vanished"},
+	}
 	server.endpointCacheMutex.Unlock()
 
 	done := make(chan error, 1)
@@ -794,4 +807,277 @@ func TestPrivilegedZDSSnapshotAbortsOnNetnsError(t *testing.T) {
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
 	req := &pb.WorkloadRequest{}
 	require.ErrorIs(t, clientZC.readMsg(req), io.EOF, "snapshot should abort on a non-ENOENT netns error")
+}
+
+func marshalAck(t *testing.T, ackErr string) []byte {
+	t.Helper()
+
+	data, err := proto.Marshal(&pb.WorkloadResponse{
+		Payload: &pb.WorkloadResponse_Ack{Ack: &pb.Ack{Error: ackErr}},
+	})
+	require.NoError(t, err)
+	return data
+}
+
+func expectAddAndAck(t *testing.T, clientZC *ztunnelConn, conn net.Conn, uid, ackErr string) {
+	t.Helper()
+
+	req := &pb.WorkloadRequest{}
+	require.NoError(t, clientZC.readMsg(req))
+	require.NotNil(t, req.GetAdd(), "Expected Add, got %T", req.Payload)
+	require.Equal(t, uid, req.GetAdd().GetUid())
+	_, err := conn.Write(marshalAck(t, ackErr))
+	require.NoError(t, err)
+}
+
+// expectSnapshot ACKs an initial snapshot, rejecting the workloads in
+// rejectUIDs, and returns the UIDs it contained once SnapshotSent arrives.
+func expectSnapshot(t *testing.T, clientZC *ztunnelConn, conn net.Conn, rejectUIDs ...string) map[string]bool {
+	t.Helper()
+
+	uids := make(map[string]bool)
+	for {
+		req := &pb.WorkloadRequest{}
+		require.NoError(t, clientZC.readMsg(req))
+		if req.GetSnapshotSent() != nil {
+			_, err := conn.Write(marshalAck(t, ""))
+			require.NoError(t, err)
+			return uids
+		}
+		require.NotNil(t, req.GetAdd(), "Expected Add, got %T", req.Payload)
+		uid := req.GetAdd().GetUid()
+		uids[uid] = true
+		ackErr := ""
+		if slices.Contains(rejectUIDs, uid) {
+			ackErr = "rejected " + uid
+		}
+		_, err := conn.Write(marshalAck(t, ackErr))
+		require.NoError(t, err)
+	}
+}
+
+// TestPrivilegedZDSStalledReplacementResynchronizes verifies that the outgoing
+// ztunnel's ACK cannot mask an update the replacement ztunnel never
+// acknowledged: the replacement is disconnected, and after reconnecting it
+// receives every enrolled workload, so nothing is missing once the outgoing
+// ztunnel leaves.
+func TestPrivilegedZDSStalledReplacementResynchronizes(t *testing.T) {
+	testutils.PrivilegedTest(t)
+
+	for _, tc := range []struct {
+		name string
+		opt  func(*Server)
+	}{
+		{
+			// Unbuffered updates keep the replacement busy waiting for the
+			// first ACK, so the next update cannot be enqueued for it.
+			name: "enqueue timeout",
+			opt: func(s *Server) {
+				s.updateBufferSize = 0
+				s.updateEnqueueTimeout = time.Second
+				s.readWriteDeadline = time.Minute
+			},
+		},
+		{
+			name: "ack timeout",
+			opt: func(s *Server) {
+				s.readWriteDeadline = time.Second
+				s.updateEnqueueTimeout = time.Minute
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, sockPath := setupUnprivilegedZDSTestServer(t, 50*time.Millisecond, tc.opt)
+			server.SeedInitialSnapshot()
+
+			oldConn, oldZC := dialZDSAt(t, sockPath)
+			defer oldConn.Close()
+			require.NoError(t, oldConn.SetDeadline(time.Now().Add(30*time.Second)))
+			sendHello(t, oldConn)
+			require.Empty(t, expectSnapshot(t, oldZC, oldConn))
+
+			newConn, newZC := dialZDSAt(t, sockPath)
+			defer newConn.Close()
+			require.NoError(t, newConn.SetDeadline(time.Now().Add(30*time.Second)))
+			sendHello(t, newConn)
+			require.Empty(t, expectSnapshot(t, newZC, newConn))
+
+			epA, cleanupA := createTestEndpoint(t, "workload-a", 1)
+			defer cleanupA()
+			epB, cleanupB := createTestEndpoint(t, "workload-b", 2)
+			defer cleanupB()
+
+			enrollA := make(chan error, 1)
+			go func() { enrollA <- server.EnrollEndpoint(epA) }()
+
+			// The outgoing ztunnel ACKs A. The replacement receives A and
+			// never ACKs it.
+			expectAddAndAck(t, oldZC, oldConn, "workload-a", "")
+			req := &pb.WorkloadRequest{}
+			require.NoError(t, newZC.readMsg(req))
+			require.Equal(t, "workload-a", req.GetAdd().GetUid())
+
+			enrollB := make(chan error, 1)
+			go func() { enrollB <- server.EnrollEndpoint(epB) }()
+			expectAddAndAck(t, oldZC, oldConn, "workload-b", "")
+
+			// The outgoing ACK lets B succeed even though the replacement
+			// missed it, so the replacement must have been disconnected.
+			require.NoError(t, <-enrollB)
+			require.NoError(t, newConn.SetReadDeadline(time.Now().Add(5*time.Second)))
+			require.ErrorIs(t, newZC.readMsg(req), io.EOF,
+				"replacement that missed an update must be disconnected")
+			require.NoError(t, <-enrollA)
+
+			// The outgoing ztunnel drains and leaves.
+			require.NoError(t, oldConn.Close())
+			require.Eventually(t, func() bool {
+				return server.activeConnCount() == 0
+			}, 5*time.Second, 25*time.Millisecond)
+
+			// The reconnecting replacement resynchronizes from the snapshot.
+			reConn, reZC := dialZDSAt(t, sockPath)
+			defer reConn.Close()
+			require.NoError(t, reConn.SetDeadline(time.Now().Add(30*time.Second)))
+			sendHello(t, reConn)
+			require.Equal(t, map[string]bool{"workload-a": true, "workload-b": true},
+				expectSnapshot(t, reZC, reConn))
+
+			epC, cleanupC := createTestEndpoint(t, "workload-c", 3)
+			defer cleanupC()
+			enrollC := make(chan error, 1)
+			go func() { enrollC <- server.EnrollEndpoint(epC) }()
+			expectAddAndAck(t, reZC, reConn, "workload-c", "")
+			require.NoError(t, <-enrollC)
+		})
+	}
+}
+
+// TestPrivilegedZDSRejectedEnrollmentResyncsOnReconnect verifies that an
+// endpoint ztunnel rejected stays enrolled, so the reconnecting ztunnel
+// receives it again, and that a rejected workload does not withhold the rest
+// of the snapshot.
+func TestPrivilegedZDSRejectedEnrollmentResyncsOnReconnect(t *testing.T) {
+	testutils.PrivilegedTest(t)
+
+	server, sockPath := setupUnprivilegedZDSTestServer(t, 50*time.Millisecond)
+
+	ep1, cleanup1 := createTestEndpoint(t, "workload-1", 1)
+	defer cleanup1()
+	server.SeedInitialSnapshot(ep1)
+
+	conn, clientZC := dialZDSAt(t, sockPath)
+	defer conn.Close()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(30*time.Second)))
+	sendHello(t, conn)
+	require.Equal(t, map[string]bool{"workload-1": true}, expectSnapshot(t, clientZC, conn))
+
+	ep2, cleanup2 := createTestEndpoint(t, "workload-2", 2)
+	defer cleanup2()
+	enrollDone := make(chan error, 1)
+	go func() { enrollDone <- server.EnrollEndpoint(ep2) }()
+	expectAddAndAck(t, clientZC, conn, "workload-2", "rejected")
+	require.Error(t, <-enrollDone)
+
+	// The server closes the connection that rejected the update.
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	require.ErrorIs(t, clientZC.readMsg(&pb.WorkloadRequest{}), io.EOF)
+
+	reConn, reZC := dialZDSAt(t, sockPath)
+	defer reConn.Close()
+	require.NoError(t, reConn.SetDeadline(time.Now().Add(30*time.Second)))
+	sendHello(t, reConn)
+	require.Equal(t, map[string]bool{"workload-1": true, "workload-2": true},
+		expectSnapshot(t, reZC, reConn, "workload-2"))
+
+	// The connection stays usable after the rejected snapshot entry.
+	ep3, cleanup3 := createTestEndpoint(t, "workload-3", 3)
+	defer cleanup3()
+	go func() { enrollDone <- server.EnrollEndpoint(ep3) }()
+	expectAddAndAck(t, reZC, reConn, "workload-3", "")
+	require.NoError(t, <-enrollDone)
+}
+
+// TestZDSSeedResolvesRestoredEndpointsFromPodTable verifies that endpoints
+// restored without pod metadata are seeded from the local pod table, unless the
+// pod with that name is a different pod.
+func TestZDSSeedResolvesRestoredEndpointsFromPodTable(t *testing.T) {
+	db := statedb.New()
+	pods, err := k8sTables.NewPodTable(db)
+	require.NoError(t, err)
+
+	server, _ := setupUnprivilegedZDSTestServer(t, time.Second, func(s *Server) {
+		s.db = db
+		s.pods = pods
+	})
+
+	wtxn := db.WriteTxn(pods)
+	for _, pod := range []struct {
+		name, uid   string
+		annotations map[string]string
+	}{
+		{name: "restored", uid: "uid-restored"},
+		{name: "recreated", uid: "uid-recreated-new"},
+		{name: "static", uid: "uid-mirror", annotations: map[string]string{corev1.MirrorPodAnnotationKey: "hash"}},
+	} {
+		_, _, err := pods.Insert(wtxn, k8sTables.LocalPod{Pod: &slim_corev1.Pod{
+			ObjectMeta: slim_metav1.ObjectMeta{
+				Name:        pod.name,
+				Namespace:   "default",
+				UID:         apimachineryTypes.UID(pod.uid),
+				Annotations: pod.annotations,
+			},
+			Spec: slim_corev1.PodSpec{ServiceAccountName: "sa-" + pod.name},
+		}})
+		require.NoError(t, err)
+	}
+	wtxn.Commit()
+
+	restoredEndpoint := func(id uint16, name, uid string) *endpoint.Endpoint {
+		return &endpoint.Endpoint{ID: id, K8sUID: uid, K8sPodName: name, K8sNamespace: "default"}
+	}
+	server.SeedInitialSnapshot(
+		restoredEndpoint(1, "restored", "uid-restored"),
+		restoredEndpoint(2, "recreated", "uid-recreated-old"),
+		restoredEndpoint(3, "static", "uid-static"),
+	)
+
+	select {
+	case <-server.InitialSnapshotSeeded():
+	default:
+		t.Fatal("initial snapshot should be seeded")
+	}
+
+	server.endpointCacheMutex.Lock()
+	defer server.endpointCacheMutex.Unlock()
+	require.Len(t, server.endpointCache, 2)
+	require.Equal(t, "uid-restored", server.endpointCache[1].workload.GetUid())
+	require.Equal(t, "sa-restored", server.endpointCache[1].workload.GetWorkloadInfo().GetServiceAccount())
+	require.Equal(t, "uid-mirror", server.endpointCache[3].workload.GetUid())
+	require.NotContains(t, server.endpointCache, uint16(2), "a recreated pod must not be enrolled as the restored one")
+}
+
+func TestZDSSeedSkipsEndpointsDisenrolledBeforeSeeding(t *testing.T) {
+	server, _ := setupUnprivilegedZDSTestServer(t, time.Second)
+
+	newEndpoint := func(id uint16, name string) *endpoint.Endpoint {
+		ep := &endpoint.Endpoint{ID: id, K8sNamespace: "default", K8sPodName: name, K8sUID: "uid-" + name}
+		ep.SetContainerNetnsPath(filepath.Join(t.TempDir(), "missing-netns"))
+		ep.SetPod(&slim_corev1.Pod{ObjectMeta: slim_metav1.ObjectMeta{
+			Name: name, Namespace: "default", UID: apimachineryTypes.UID("uid-" + name),
+		}})
+		return ep
+	}
+	removed := newEndpoint(1, "removed")
+	kept := newEndpoint(2, "kept")
+
+	// The endpoint list used for seeding was read before this endpoint was
+	// deleted.
+	require.NoError(t, server.DisenrollEndpoint(removed))
+	server.SeedInitialSnapshot(removed, kept)
+
+	server.endpointCacheMutex.Lock()
+	defer server.endpointCacheMutex.Unlock()
+	require.Len(t, server.endpointCache, 1)
+	require.Same(t, kept, server.endpointCache[2].ep)
 }

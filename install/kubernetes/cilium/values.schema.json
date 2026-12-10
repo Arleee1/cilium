@@ -1701,6 +1701,11 @@
               "items": {},
               "type": "array"
             },
+            "handoffTimeoutSeconds": {
+              "minimum": 1,
+              "maximum": 2147483647,
+              "type": "integer"
+            },
             "healthPort": {
               "type": "integer"
             },

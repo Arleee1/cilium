@@ -1,3 +1,5 @@
+.. This file was not reviewed by a human before submission
+
 .. only:: not (epub or latex or html)
 
     WARNING: You are looking at unreleased Cilium documentation.
@@ -214,6 +216,32 @@ the same node.
   namespace. Nodes cannot be enrolled in ztunnel.
 * **local** / **remote**: The destination runs on the same node as the origin
   or on a different node, respectively.
+
+Upgrades and restarts
+=====================
+
+ztunnel pods are replaced with a surge rolling update. A new ztunnel pod only
+starts its proxy once the local Cilium agent has prepared its initial workload
+snapshot. The old pod keeps serving until the agent reports another ready
+ztunnel pod on the node. Only then does the old proxy receive the termination
+signal and drain existing connections for up to
+``encryption.ztunnel.drainTimeoutSeconds``.
+
+* The old pod waits for at most ``encryption.ztunnel.handoffTimeoutSeconds``
+  for a ready replacement. Its termination grace period is at least the sum of
+  both timeouts plus five seconds.
+* When the agent reports for ten seconds that no other ztunnel pod runs on the
+  node, for example because the DaemonSet was deleted, the old pod stops
+  without a replacement. When the agent does not answer, for example because
+  ztunnel was disabled, the old pod stops after
+  ``encryption.ztunnel.handoffTimeoutSeconds``.
+* New ztunnel pods remain in the ``Init`` state while the local agent is not
+  running or has not prepared its initial workload snapshot.
+* ztunnel pods created by an older chart version that lacks this check do not
+  wait for a replacement and drain for at most five seconds. While the agent
+  restarts during the upgrade, such a pod keeps serving only as long as it
+  stays ready, so the upgraded agent must send its initial workload snapshot
+  before the pod's readiness probe fails ``failureThreshold`` times in a row.
 
 Limitations
 ===========

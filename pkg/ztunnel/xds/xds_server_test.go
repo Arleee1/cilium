@@ -44,7 +44,7 @@ func TestDispatchToOverlappingStreams(t *testing.T) {
 func TestControlSocket(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "control")
 	path := filepath.Join(dir, "grpc.sock")
-	l, err := listenControlSocket(path)
+	l, err := ListenControlSocket(path)
 	require.NoError(t, err)
 	for p, want := range map[string]os.FileMode{dir: 0o700, path: 0o600} {
 		info, err := os.Stat(p)
@@ -53,7 +53,7 @@ func TestControlSocket(t *testing.T) {
 	}
 	require.NoError(t, l.Close())
 	require.NoError(t, os.WriteFile(path, []byte("keep"), 0o600))
-	_, err = listenControlSocket(path)
+	_, err = ListenControlSocket(path)
 	require.Error(t, err)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)

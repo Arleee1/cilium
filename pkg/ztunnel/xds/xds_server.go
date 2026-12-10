@@ -136,7 +136,7 @@ func (x *Server) Serve() error {
 	if err != nil {
 		return err
 	}
-	local, err := listenControlSocket(controlSocket)
+	local, err := ListenControlSocket(controlSocket)
 	if err != nil {
 		legacy.Close()
 		return err
@@ -153,7 +153,10 @@ func (x *Server) Serve() error {
 	return nil
 }
 
-func listenControlSocket(path string) (net.Listener, error) {
+// ListenControlSocket listens on a unix socket at path that only root can
+// connect to, inside a directory that only root can access. It replaces a stale
+// socket left behind by a previous agent, but refuses to replace other files.
+func ListenControlSocket(path string) (net.Listener, error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
