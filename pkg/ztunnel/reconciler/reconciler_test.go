@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cilium/hive/cell"
 	"github.com/cilium/hive/hivetest"
 	"github.com/cilium/statedb"
 	"github.com/cilium/statedb/reconciler"
@@ -888,6 +889,7 @@ func TestEnrollmentReconciler_StartSeedsBeforeRegeneration(t *testing.T) {
 			endpointManager:        epMgr,
 			endpointEnroller:       enroller,
 			restorerPromise:        restorerPromise,
+			seeded:                 make(chan struct{}),
 		}
 		if withPods {
 			ops.pods = podTable
@@ -929,5 +931,82 @@ func TestEnrollmentReconciler_StartSeedsBeforeRegeneration(t *testing.T) {
 		defer cancel()
 		require.ErrorIs(t, ops.Start(ctx), context.DeadlineExceeded)
 		require.Empty(t, enroller.enrolledEndpoints)
+	})
+}
+
+// testFence records the wait functions added to it.
+type testFence map[string]func(context.Context) error
+
+func (f testFence) Add(name string, waitFn func(context.Context) error) {
+	f[name] = waitFn
+}
+
+func (f testFence) Wait(ctx context.Context) error {
+	for _, waitFn := range f {
+		if err := waitFn(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TestEnrollmentReconciler_EndpointAPIWaitsForInitialSnapshot verifies that
+// endpoint creation waits until the initial snapshot is seeded, as the
+// reconciler does not redirect endpoints created earlier to ztunnel before a
+// ztunnel receives the snapshot. Without the pod table, it must not wait: the
+// snapshot then waits for restored endpoints to be regenerated, which waits
+// for the endpoint API.
+func TestEnrollmentReconciler_EndpointAPIWaitsForInitialSnapshot(t *testing.T) {
+	newReconciler := func(t *testing.T, withPods bool) (*EnrollmentReconciler, testFence) {
+		db := statedb.New()
+		nsTable, err := table.NewEnrolledNamespacesTable(db)
+		require.NoError(t, err)
+		var pods statedb.Table[k8sTables.LocalPod]
+		if withPods {
+			pods, err = k8sTables.NewPodTable(db)
+			require.NoError(t, err)
+		}
+		restorer, restorerPromise := promise.New[endpointstate.Restorer]()
+		restorer.Resolve(&MockRestorer{})
+		fence := testFence{}
+		ops := NewEnrollmentReconciler(params{
+			Config:                 config.Config{EnableZTunnel: true},
+			DB:                     db,
+			EnrolledNamespaceTable: nsTable,
+			Logger:                 hivetest.Logger(t),
+			Lifecycle:              &cell.DefaultLifecycle{},
+			EndpointManager:        testendpointmanager.NewMockEndpointManager(),
+			EndpointEnroller:       NewMockEndpointEnroller(),
+			RestorerPromise:        restorerPromise,
+			Pods:                   pods,
+			EndpointAPIFence:       fence,
+		})
+		return ops.(*EnrollmentReconciler), fence
+	}
+
+	t.Run("pod table available", func(t *testing.T) {
+		ops, fence := newReconciler(t, true)
+		require.Contains(t, fence, "ztunnel-enrollment")
+
+		waited := make(chan error, 1)
+		go func() { waited <- fence.Wait(context.Background()) }()
+		select {
+		case err := <-waited:
+			t.Fatalf("endpoint creation did not wait for the initial snapshot: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		require.NoError(t, ops.Start(context.Background()))
+		select {
+		case err := <-waited:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("endpoint creation still waits after the initial snapshot was seeded")
+		}
+	})
+
+	t.Run("pod table unavailable", func(t *testing.T) {
+		_, fence := newReconciler(t, false)
+		require.Empty(t, fence)
 	})
 }

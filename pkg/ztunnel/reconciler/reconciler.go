@@ -11,6 +11,7 @@ import (
 	"log/slog"
 
 	"github.com/cilium/cilium/pkg/endpoint"
+	endpointapi "github.com/cilium/cilium/pkg/endpoint/api"
 	"github.com/cilium/cilium/pkg/endpointmanager"
 	"github.com/cilium/cilium/pkg/endpointstate"
 	"github.com/cilium/cilium/pkg/k8s"
@@ -50,6 +51,10 @@ type params struct {
 	// sets pod metadata. Without it, the initial snapshot waits for
 	// regeneration to complete.
 	Pods statedb.Table[k8sTables.LocalPod] `optional:"true"`
+
+	// EndpointAPIFence holds back endpoint creation until the initial
+	// snapshot is seeded.
+	EndpointAPIFence endpointapi.Fence `optional:"true"`
 }
 
 type EnrollmentReconciler struct {
@@ -63,6 +68,8 @@ type EnrollmentReconciler struct {
 	ciliumEndpointResource      resource.Resource[*types.CiliumEndpoint]
 	ciliumEndpointSliceResource resource.Resource[*v2alpha1.CiliumEndpointSlice]
 	pods                        statedb.Table[k8sTables.LocalPod]
+	// seeded is closed once the initial snapshot is seeded.
+	seeded chan struct{}
 }
 
 func NewEnrollmentReconciler(cfg params) reconciler.Operations[*table.EnrolledNamespace] {
@@ -81,9 +88,30 @@ func NewEnrollmentReconciler(cfg params) reconciler.Operations[*table.EnrolledNa
 		ciliumEndpointResource:      cfg.CiliumEndpointResource,
 		ciliumEndpointSliceResource: cfg.CiliumEndpointSliceResource,
 		pods:                        cfg.Pods,
+		seeded:                      make(chan struct{}),
 	}
 	cfg.Lifecycle.Append(ops)
+	// Hold back endpoint API requests, such as endpoint creation, until the
+	// subscription exists. An endpoint created earlier is only enrolled
+	// through the initial snapshot, which redirects its traffic to ztunnel
+	// only when a ztunnel receives the snapshot, so its traffic bypasses
+	// ztunnel until then. Without the pod table, the snapshot waits for the
+	// regeneration of restored endpoints, which waits for this fence.
+	if cfg.EndpointAPIFence != nil && cfg.Pods != nil {
+		cfg.EndpointAPIFence.Add("ztunnel-enrollment", ops.waitForInitialSnapshot)
+	}
 	return ops
+}
+
+// waitForInitialSnapshot waits until the initial snapshot is seeded and new
+// endpoints are enrolled as they are created.
+func (ops *EnrollmentReconciler) waitForInitialSnapshot(ctx context.Context) error {
+	select {
+	case <-ops.seeded:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // emitEndpointEvents sends endpoint events for all CiliumEndpoints/CiliumEndpointSlices
@@ -276,6 +304,7 @@ func (ops *EnrollmentReconciler) Start(ctx cell.HookContext) error {
 		endpointsToEnroll = append(endpointsToEnroll, ep)
 	}
 	ops.endpointEnroller.SeedInitialSnapshot(endpointsToEnroll...)
+	close(ops.seeded)
 	ops.logger.Info("Enrollment reconciler initialized")
 	return nil
 }

@@ -242,6 +242,9 @@ signal and drain existing connections for up to
   ztunnel received them. All pods waiting while ztunnel is disconnected share
   a 30 second limit. A pod that starts before ztunnel received it, for example
   after this limit, has its connections refused until ztunnel receives it.
+* After an agent restart, the agent only sets up new pods once it has prepared
+  its initial workload snapshot, so the traffic of each new pod in an enrolled
+  namespace is redirected to ztunnel.
 * ztunnel pods created by an older chart version that lacks this check do not
   wait for a replacement and drain for at most five seconds. While the agent
   restarts during the upgrade, such a pod keeps serving only as long as it
