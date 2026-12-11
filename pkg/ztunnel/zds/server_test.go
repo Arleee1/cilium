@@ -6,6 +6,7 @@ package zds
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/cilium/hive/hivetest"
 	"github.com/cilium/statedb"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
@@ -1189,6 +1191,84 @@ func TestPrivilegedZDSDisenrollReleasesWaitingEnrollment(t *testing.T) {
 	require.NoError(t, conn.SetDeadline(time.Now().Add(30*time.Second)))
 	sendHello(t, conn)
 	require.Empty(t, expectSnapshot(t, clientZC, conn))
+}
+
+// TestPrivilegedZDSConcurrentEnrollmentWaitsForZtunnel verifies that an
+// enrollment of an endpoint that is already being enrolled, as when its
+// namespace is enrolled while the pod is created, returns only once the first
+// enrollment does, so the pod does not start before a ztunnel received it.
+func TestPrivilegedZDSConcurrentEnrollmentWaitsForZtunnel(t *testing.T) {
+	server, sockPath, upsertZtunnelPod := setupEnrollDeliveryTestServer(t, time.Minute)
+	upsertZtunnelPod("ztunnel-cilium-new", "10.0.0.2")
+
+	ep, cleanup := createTestEndpoint(t, "workload-1", 1)
+	defer cleanup()
+	first := enrollAsync(server, ep)
+	requireEnrollPending(t, first)
+	second := enrollAsync(server, ep)
+	requireEnrollPending(t, second)
+
+	conn, clientZC := dialZDSAt(t, sockPath)
+	defer conn.Close()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(30*time.Second)))
+	sendHello(t, conn)
+	require.Equal(t, map[string]bool{"workload-1": true}, expectSnapshot(t, clientZC, conn))
+	require.NoError(t, requireEnrollReturns(t, first))
+	require.NoError(t, requireEnrollReturns(t, second))
+}
+
+// TestZDSStartEnrollmentAfterConcurrentEnrollment verifies that an enrollment
+// that waited for a concurrent enrollment of the same endpoint enrolls the
+// endpoint itself if that enrollment failed, and does not if it succeeded.
+func TestZDSStartEnrollmentAfterConcurrentEnrollment(t *testing.T) {
+	server := &Server{
+		logger:        hivetest.Logger(t),
+		endpointCache: make(map[uint16]enrolledEndpoint),
+	}
+	startAsync := func() <-chan func(error) {
+		started := make(chan func(error), 1)
+		go func() {
+			finish, err := server.startEnrollment(1)
+			assert.NoError(t, err)
+			started <- finish
+		}()
+		return started
+	}
+	requireWaiting := func(started <-chan func(error)) {
+		t.Helper()
+		select {
+		case <-started:
+			t.Fatal("did not wait for the concurrent enrollment")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	requireStarted := func(started <-chan func(error)) func(error) {
+		t.Helper()
+		select {
+		case finish := <-started:
+			return finish
+		case <-time.After(5 * time.Second):
+			t.Fatal("still waiting after the concurrent enrollment finished")
+			return nil
+		}
+	}
+
+	finish, err := server.startEnrollment(1)
+	require.NoError(t, err)
+	require.NotNil(t, finish)
+	retry := startAsync()
+	requireWaiting(retry)
+	finish(errors.New("unable to setup iptable rules"))
+	finish = requireStarted(retry)
+	require.NotNil(t, finish, "the endpoint must be enrolled after the concurrent enrollment failed")
+
+	duplicate := startAsync()
+	requireWaiting(duplicate)
+	server.endpointCacheMutex.Lock()
+	server.endpointCache[1] = enrolledEndpoint{}
+	server.endpointCacheMutex.Unlock()
+	finish(nil)
+	require.Nil(t, requireStarted(duplicate), "the endpoint was enrolled by the concurrent enrollment")
 }
 
 // TestZDSSeedResolvesRestoredEndpointsFromPodTable verifies that endpoints

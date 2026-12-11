@@ -301,6 +301,12 @@ func (d *enrollDelivery) settle(err error) {
 	})
 }
 
+// enrollment is an enrollment in progress. err is set before done is closed.
+type enrollment struct {
+	done chan struct{}
+	err  error
+}
+
 type Server struct {
 	l      *net.UnixListener
 	logger *slog.Logger
@@ -316,6 +322,9 @@ type Server struct {
 	// snapshot was seeded, so a seed built from an older endpoint list cannot
 	// re-add them. Protected by endpointCacheMutex.
 	disenrolledBeforeSeed map[*endpoint.Endpoint]struct{}
+	// enrolling holds the enrollments in progress by endpoint ID. Protected by
+	// endpointCacheMutex.
+	enrolling map[uint16]*enrollment
 
 	conns      map[uint64]*ztunnelConn
 	connsMutex lock.Mutex
@@ -697,18 +706,19 @@ func (s *Server) broadcastUpdate(conns []*ztunnelConn, req *pb.WorkloadRequest, 
 	return false, firstErr
 }
 
-func (s *Server) EnrollEndpoint(ep *endpoint.Endpoint) error {
+func (s *Server) EnrollEndpoint(ep *endpoint.Endpoint) (err error) {
 	s.logger.Info("enrolling endpoint to ztunnel", logfields.EndpointID, ep.GetID16())
 	s.metrics.EnrollmentTotal.Inc()
 
-	// Check if endpoint is already enrolled
-	s.endpointCacheMutex.Lock()
-	if _, ok := s.endpointCache[ep.GetID16()]; ok {
-		s.endpointCacheMutex.Unlock()
+	finish, err := s.startEnrollment(ep.GetID16())
+	if err != nil {
+		return err
+	}
+	if finish == nil {
 		s.logger.Info("endpoint already in ztunnel", logfields.EndpointID, ep.GetID16())
 		return nil
 	}
-	s.endpointCacheMutex.Unlock()
+	defer func() { finish(err) }()
 
 	ns, err := netns.OpenPinned(ep.GetContainerNetnsPath())
 	if err != nil {
@@ -774,6 +784,52 @@ func (s *Server) EnrollEndpoint(ep *endpoint.Endpoint) error {
 	}
 
 	return nil
+}
+
+// startEnrollment registers an enrollment of the endpoint with the given ID.
+// It returns the function that unregisters it with the enrollment result, or
+// nil if the endpoint is already enrolled. It first waits for a concurrent
+// enrollment of the same endpoint, which may still wait for a ztunnel to
+// receive the endpoint, so that the caller does not let the pod start before
+// that. It retries when the concurrent enrollment failed.
+func (s *Server) startEnrollment(id uint16) (func(error), error) {
+	for {
+		s.endpointCacheMutex.Lock()
+		cur, ok := s.enrolling[id]
+		if !ok {
+			break
+		}
+		s.endpointCacheMutex.Unlock()
+
+		s.logger.Info("waiting for a concurrent enrollment of the endpoint",
+			logfields.EndpointID, id,
+		)
+		select {
+		case <-cur.done:
+		case <-s.stop:
+			return nil, errors.New("ztunnel server stopped")
+		}
+		if cur.err == nil {
+			return nil, nil
+		}
+	}
+	defer s.endpointCacheMutex.Unlock()
+
+	if _, ok := s.endpointCache[id]; ok {
+		return nil, nil
+	}
+	if s.enrolling == nil {
+		s.enrolling = make(map[uint16]*enrollment)
+	}
+	e := &enrollment{done: make(chan struct{})}
+	s.enrolling[id] = e
+	return func(err error) {
+		s.endpointCacheMutex.Lock()
+		delete(s.enrolling, id)
+		s.endpointCacheMutex.Unlock()
+		e.err = err
+		close(e.done)
+	}, nil
 }
 
 // awaitDelivery waits until a ztunnel that connects later receives a workload
