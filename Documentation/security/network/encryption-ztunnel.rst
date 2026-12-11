@@ -237,6 +237,11 @@ signal and drain existing connections for up to
   ``encryption.ztunnel.handoffTimeoutSeconds``.
 * New ztunnel pods remain in the ``Init`` state while the local agent is not
   running or has not prepared its initial workload snapshot.
+* While a ztunnel pod runs on the node but is not connected to the agent, for
+  example while it reconnects after an agent restart, new pods only start once
+  ztunnel received them. All pods waiting while ztunnel is disconnected share
+  a 30 second limit. A pod that starts before ztunnel received it, for example
+  after this limit, has its connections refused until ztunnel receives it.
 * ztunnel pods created by an older chart version that lacks this check do not
   wait for a replacement and drain for at most five seconds. While the agent
   restarts during the upgrade, such a pod keeps serving only as long as it

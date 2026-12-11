@@ -29,6 +29,7 @@ import (
 	slim_metav1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
 	k8sTables "github.com/cilium/cilium/pkg/k8s/tables"
 	"github.com/cilium/cilium/pkg/netns"
+	"github.com/cilium/cilium/pkg/option"
 	"github.com/cilium/cilium/pkg/testutils"
 	"github.com/cilium/cilium/pkg/ztunnel/config"
 	"github.com/cilium/cilium/pkg/ztunnel/pb"
@@ -996,6 +997,198 @@ func TestPrivilegedZDSRejectedEnrollmentResyncsOnReconnect(t *testing.T) {
 	go func() { enrollDone <- server.EnrollEndpoint(ep3) }()
 	expectAddAndAck(t, reZC, reConn, "workload-3", "")
 	require.NoError(t, <-enrollDone)
+}
+
+// setupEnrollDeliveryTestServer returns a server whose enrollments wait up to
+// timeout for a ztunnel to receive them, with a local pod table to which
+// ztunnel pods can be added.
+func setupEnrollDeliveryTestServer(t *testing.T, timeout time.Duration) (*Server, string, func(name, podIP string, mutate ...func(*slim_corev1.Pod))) {
+	t.Helper()
+	testutils.PrivilegedTest(t)
+
+	previous := option.Config.K8sNamespace
+	option.Config.K8sNamespace = "kube-system"
+	t.Cleanup(func() { option.Config.K8sNamespace = previous })
+
+	db := statedb.New()
+	pods, err := k8sTables.NewPodTable(db)
+	require.NoError(t, err)
+	server, sockPath := setupUnprivilegedZDSTestServer(t, 50*time.Millisecond, func(s *Server) {
+		s.db = db
+		s.pods = pods
+		s.enrollDeliveryTimeout = timeout
+	})
+	server.SeedInitialSnapshot()
+
+	upsertZtunnelPod := func(name, podIP string, mutate ...func(*slim_corev1.Pod)) {
+		controller := true
+		pod := &slim_corev1.Pod{
+			ObjectMeta: slim_metav1.ObjectMeta{
+				Namespace: "kube-system", Name: name, UID: apimachineryTypes.UID("uid-" + name),
+				Labels: map[string]string{"app": "ztunnel-cilium"},
+				OwnerReferences: []slim_metav1.OwnerReference{{
+					APIVersion: "apps/v1", Kind: "DaemonSet", Name: "ztunnel-cilium", Controller: &controller,
+				}},
+			},
+			Status: slim_corev1.PodStatus{Phase: slim_corev1.PodRunning, PodIP: podIP},
+		}
+		for _, m := range mutate {
+			m(pod)
+		}
+		wtxn := db.WriteTxn(pods)
+		_, _, err := pods.Insert(wtxn, k8sTables.LocalPod{Pod: pod})
+		require.NoError(t, err)
+		wtxn.Commit()
+	}
+	return server, sockPath, upsertZtunnelPod
+}
+
+func enrollAsync(server *Server, ep *endpoint.Endpoint) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- server.EnrollEndpoint(ep) }()
+	return done
+}
+
+func requireEnrollPending(t *testing.T, done <-chan error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		t.Fatalf("enrollment returned before a ztunnel received it: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func requireEnrollReturns(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("enrollment did not return")
+		return nil
+	}
+}
+
+// TestPrivilegedZDSEnrollmentWaitsForZtunnel verifies that while no ztunnel is
+// connected, for example while ztunnel reconnects after an agent restart, a
+// new pod's enrollment returns only once the reconnecting ztunnel acknowledged
+// the workload, so the pod does not start before ztunnel serves it. Without a
+// ztunnel pod that can connect it does not wait, as a pending ztunnel pod
+// needs its own endpoint created first.
+func TestPrivilegedZDSEnrollmentWaitsForZtunnel(t *testing.T) {
+	server, sockPath, upsertZtunnelPod := setupEnrollDeliveryTestServer(t, time.Minute)
+
+	upsertZtunnelPod("ztunnel-cilium-new", "", func(p *slim_corev1.Pod) {
+		p.Status.Phase = slim_corev1.PodPending
+	})
+	upsertZtunnelPod("ztunnel-cilium-old", "10.0.0.1", func(p *slim_corev1.Pod) {
+		p.DeletionTimestamp = &slim_metav1.Time{}
+	})
+	ep1, cleanup1 := createTestEndpoint(t, "workload-1", 1)
+	defer cleanup1()
+	require.NoError(t, requireEnrollReturns(t, enrollAsync(server, ep1)))
+
+	upsertZtunnelPod("ztunnel-cilium-new", "10.0.0.2")
+	ep2, cleanup2 := createTestEndpoint(t, "workload-2", 2)
+	defer cleanup2()
+	enroll2 := enrollAsync(server, ep2)
+	requireEnrollPending(t, enroll2)
+
+	conn, clientZC := dialZDSAt(t, sockPath)
+	defer conn.Close()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(30*time.Second)))
+	sendHello(t, conn)
+	uids := make(map[string]bool)
+	for {
+		req := &pb.WorkloadRequest{}
+		require.NoError(t, clientZC.readMsg(req))
+		if req.GetSnapshotSent() != nil {
+			_, err := conn.Write(marshalAck(t, ""))
+			require.NoError(t, err)
+			break
+		}
+		require.NotNil(t, req.GetAdd(), "Expected Add, got %T", req.Payload)
+		uid := req.GetAdd().GetUid()
+		uids[uid] = true
+		if uid == "workload-2" {
+			requireEnrollPending(t, enroll2)
+		}
+		_, err := conn.Write(marshalAck(t, ""))
+		require.NoError(t, err)
+		if uid == "workload-2" {
+			require.NoError(t, requireEnrollReturns(t, enroll2))
+		}
+	}
+	require.Equal(t, map[string]bool{"workload-1": true, "workload-2": true}, uids)
+}
+
+// TestPrivilegedZDSEnrollmentWaitIsBounded verifies that enrollments of one
+// period without a connected ztunnel share a single deadline, so a ztunnel
+// that does not connect delays pod creation once, and that a ztunnel that
+// received its snapshot starts a new period.
+func TestPrivilegedZDSEnrollmentWaitIsBounded(t *testing.T) {
+	timeout := 500 * time.Millisecond
+	server, sockPath, upsertZtunnelPod := setupEnrollDeliveryTestServer(t, timeout)
+	upsertZtunnelPod("ztunnel-cilium-crashing", "10.0.0.1")
+
+	ep1, cleanup1 := createTestEndpoint(t, "workload-1", 1)
+	defer cleanup1()
+	start := time.Now()
+	require.NoError(t, requireEnrollReturns(t, enrollAsync(server, ep1)))
+	require.GreaterOrEqual(t, time.Since(start), timeout)
+
+	ep2, cleanup2 := createTestEndpoint(t, "workload-2", 2)
+	defer cleanup2()
+	start = time.Now()
+	require.NoError(t, requireEnrollReturns(t, enrollAsync(server, ep2)))
+	require.Less(t, time.Since(start), timeout, "the deadline has passed for this period")
+
+	conn, clientZC := dialZDSAt(t, sockPath)
+	require.NoError(t, conn.SetDeadline(time.Now().Add(30*time.Second)))
+	sendHello(t, conn)
+	require.Equal(t, map[string]bool{"workload-1": true, "workload-2": true}, expectSnapshot(t, clientZC, conn))
+	require.NoError(t, conn.Close())
+	require.Eventually(t, func() bool {
+		return server.activeConnCount() == 0
+	}, 5*time.Second, 25*time.Millisecond)
+
+	// Make the new period's deadline long enough that only the snapshot
+	// can release the next enrollment.
+	server.enrollDeliveryTimeout = time.Minute
+	ep3, cleanup3 := createTestEndpoint(t, "workload-3", 3)
+	defer cleanup3()
+	enroll3 := enrollAsync(server, ep3)
+	requireEnrollPending(t, enroll3)
+
+	reConn, reZC := dialZDSAt(t, sockPath)
+	defer reConn.Close()
+	require.NoError(t, reConn.SetDeadline(time.Now().Add(30*time.Second)))
+	sendHello(t, reConn)
+	require.Equal(t, map[string]bool{"workload-1": true, "workload-2": true, "workload-3": true},
+		expectSnapshot(t, reZC, reConn))
+	require.NoError(t, requireEnrollReturns(t, enroll3))
+}
+
+// TestPrivilegedZDSDisenrollReleasesWaitingEnrollment verifies that removing
+// an endpoint releases its enrollment that waits for a ztunnel, and that a
+// connecting ztunnel does not receive it.
+func TestPrivilegedZDSDisenrollReleasesWaitingEnrollment(t *testing.T) {
+	server, sockPath, upsertZtunnelPod := setupEnrollDeliveryTestServer(t, time.Minute)
+	upsertZtunnelPod("ztunnel-cilium-old", "10.0.0.1")
+
+	ep, cleanup := createTestEndpoint(t, "workload-1", 1)
+	defer cleanup()
+	enroll := enrollAsync(server, ep)
+	requireEnrollPending(t, enroll)
+
+	require.NoError(t, server.DisenrollEndpoint(ep))
+	require.NoError(t, requireEnrollReturns(t, enroll))
+
+	conn, clientZC := dialZDSAt(t, sockPath)
+	defer conn.Close()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(30*time.Second)))
+	sendHello(t, conn)
+	require.Empty(t, expectSnapshot(t, clientZC, conn))
 }
 
 // TestZDSSeedResolvesRestoredEndpointsFromPodTable verifies that endpoints

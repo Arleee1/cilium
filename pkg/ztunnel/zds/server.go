@@ -48,6 +48,11 @@ const (
 	defaultKeepaliveInterval = 1 * time.Second
 	defaultCheckAliveTimeout = 10 * time.Millisecond
 	defaultUpdateBufferSize  = 100
+
+	// defaultEnrollDeliveryTimeout bounds how long enrollments wait for a
+	// ztunnel to connect while none is connected. It covers ztunnel's maximum
+	// reconnect backoff of 15 seconds plus sending the initial snapshot.
+	defaultEnrollDeliveryTimeout = 30 * time.Second
 )
 
 type ztunnelConn struct {
@@ -267,6 +272,33 @@ var _ EndpointEnroller = &Server{}
 type enrolledEndpoint struct {
 	ep       *endpoint.Endpoint
 	workload *pb.AddWorkload
+	// delivery is settled once a ztunnel connection received the workload.
+	// It is nil for seeded endpoints, as nothing waits for them.
+	delivery *enrollDelivery
+}
+
+// enrollDelivery lets EnrollEndpoint wait until a ztunnel that connects later
+// receives the workload in its initial snapshot.
+type enrollDelivery struct {
+	once sync.Once
+	done chan struct{}
+	err  error
+}
+
+func newEnrollDelivery() *enrollDelivery {
+	return &enrollDelivery{done: make(chan struct{})}
+}
+
+// settle records whether a ztunnel accepted the workload, or that nothing is
+// left to wait for. Only the first call has an effect.
+func (d *enrollDelivery) settle(err error) {
+	if d == nil {
+		return
+	}
+	d.once.Do(func() {
+		d.err = err
+		close(d.done)
+	})
 }
 
 type Server struct {
@@ -302,6 +334,16 @@ type Server struct {
 	// to accept an update before closing it to force a resynchronization.
 	// Zero waits until the connection accepts the update or closes.
 	updateEnqueueTimeout time.Duration
+
+	// enrollDeliveryTimeout bounds how long EnrollEndpoint waits for a ztunnel
+	// to receive a workload that no connected ztunnel acknowledged. Zero does
+	// not wait.
+	enrollDeliveryTimeout time.Duration
+	// deliveryDeadline is shared by all enrollments that wait while no ztunnel
+	// has received its initial snapshot. Protected by connsMutex.
+	deliveryDeadline time.Time
+	// stop is closed when the server stops.
+	stop <-chan struct{}
 }
 
 type zdsUpdate struct {
@@ -335,6 +377,7 @@ func newZDSServer(p serverParams) serverOut {
 		checkAliveTimeout:     defaultCheckAliveTimeout,
 		updateBufferSize:      defaultUpdateBufferSize,
 		updateEnqueueTimeout:  defaultReadWriteDeadline,
+		enrollDeliveryTimeout: defaultEnrollDeliveryTimeout,
 	}
 
 	zdsUnixAddr := defaultZDSUnixAddress
@@ -344,6 +387,7 @@ func newZDSServer(p serverParams) serverOut {
 
 	var wg sync.WaitGroup
 	ctx, cancel := context.WithCancel(context.Background())
+	server.stop = ctx.Done()
 	p.Lifecycle.Append(cell.Hook{
 		OnStart: func(hc cell.HookContext) error {
 			if !strings.HasPrefix(zdsUnixAddr, "@") {
@@ -513,6 +557,9 @@ func (s *Server) handleConn(ctx context.Context, zc *ztunnelConn) error {
 	if err := s.sendInitialSnapshot(zc, snapshot); err != nil {
 		return fmt.Errorf("failed to send initial snapshot: %w", err)
 	}
+	s.connsMutex.Lock()
+	s.deliveryDeadline = time.Time{}
+	s.connsMutex.Unlock()
 	s.logger.Info("initial snapshot sent, processing updates")
 
 	ticker := time.NewTicker(s.keepaliveInterval)
@@ -548,13 +595,16 @@ func (s *Server) handleConn(ctx context.Context, zc *ztunnelConn) error {
 
 // broadcastUpdate fans out a workload update to every active ztunnel connection.
 // During rolling replacement, an outgoing ztunnel may close while the replacement
-// succeeds; callers succeed as long as at least one active connection ACKs.
+// succeeds; the update is delivered as long as at least one active connection
+// ACKs, which acked reports. Otherwise err holds the first rejection by
+// ztunnel or, failing that, the first delivery error; it is nil when there is
+// no connection.
 // Callers must record the update in endpointCache first: every connection
 // either ACKs the update or is closed, and a reconnecting ztunnel receives the
 // update in its snapshot.
-func (s *Server) broadcastUpdate(conns []*ztunnelConn, req *pb.WorkloadRequest, netnsPath string) error {
+func (s *Server) broadcastUpdate(conns []*ztunnelConn, req *pb.WorkloadRequest, netnsPath string) (acked bool, err error) {
 	if len(conns) == 0 {
-		return nil
+		return false, nil
 	}
 
 	type pendingResult struct {
@@ -563,8 +613,17 @@ func (s *Server) broadcastUpdate(conns []*ztunnelConn, req *pb.WorkloadRequest, 
 	}
 
 	results := make([]pendingResult, 0, len(conns))
-	var firstErr error
+	var firstErr, firstRejection error
 	succeeded := 0
+	recordErr := func(err error) {
+		if errors.Is(err, errAckError) {
+			if firstRejection == nil {
+				firstRejection = err
+			}
+		} else if firstErr == nil {
+			firstErr = err
+		}
+	}
 
 	for _, zc := range conns {
 		errCh := make(chan error, 1)
@@ -585,9 +644,7 @@ func (s *Server) broadcastUpdate(conns []*ztunnelConn, req *pb.WorkloadRequest, 
 		case zc.updates <- update:
 			results = append(results, pendingResult{zc: zc, errCh: errCh})
 		case <-zc.done:
-			if firstErr == nil {
-				firstErr = fmt.Errorf("ztunnel connection %d closed before receiving update", zc.id)
-			}
+			recordErr(fmt.Errorf("ztunnel connection %d closed before receiving update", zc.id))
 		case <-timeoutCh:
 			// The update is already in endpointCache, so closing the stalled
 			// connection makes ztunnel reconnect and receive it in a fresh
@@ -597,9 +654,7 @@ func (s *Server) broadcastUpdate(conns []*ztunnelConn, req *pb.WorkloadRequest, 
 				logfields.Duration, s.updateEnqueueTimeout,
 			)
 			zc.Close()
-			if firstErr == nil {
-				firstErr = fmt.Errorf("timed out enqueueing update to ztunnel connection %d", zc.id)
-			}
+			recordErr(fmt.Errorf("timed out enqueueing update to ztunnel connection %d", zc.id))
 		}
 
 		if enqueueTimer != nil {
@@ -616,9 +671,7 @@ func (s *Server) broadcastUpdate(conns []*ztunnelConn, req *pb.WorkloadRequest, 
 				s.logger.Debug("failed to send ZDS update to connection",
 					logfields.Error, err,
 				)
-				if firstErr == nil {
-					firstErr = err
-				}
+				recordErr(err)
 			}
 		case <-res.zc.done:
 			// Check if an error was already delivered right before done closed.
@@ -626,21 +679,22 @@ func (s *Server) broadcastUpdate(conns []*ztunnelConn, req *pb.WorkloadRequest, 
 			case err := <-res.errCh:
 				if err == nil {
 					succeeded++
-				} else if firstErr == nil {
-					firstErr = err
+				} else {
+					recordErr(err)
 				}
 			default:
-				if firstErr == nil {
-					firstErr = fmt.Errorf("ztunnel connection %d closed while awaiting ack", res.zc.id)
-				}
+				recordErr(fmt.Errorf("ztunnel connection %d closed while awaiting ack", res.zc.id))
 			}
 		}
 	}
 
 	if succeeded > 0 {
-		return nil
+		return true, nil
 	}
-	return firstErr
+	if firstRejection != nil {
+		return false, firstRejection
+	}
+	return false, firstErr
 }
 
 func (s *Server) EnrollEndpoint(ep *endpoint.Endpoint) error {
@@ -698,19 +752,102 @@ func (s *Server) EnrollEndpoint(ep *endpoint.Endpoint) error {
 		s.logger.Info("endpoint already in ztunnel", logfields.EndpointID, ep.GetID16())
 		return nil
 	}
-	s.endpointCache[ep.GetID16()] = enrolledEndpoint{ep: ep, workload: workload}
+	delivery := newEnrollDelivery()
+	s.endpointCache[ep.GetID16()] = enrolledEndpoint{ep: ep, workload: workload, delivery: delivery}
 	conns := s.snapshotConns()
 	s.endpointCacheMutex.Unlock()
 
-	if err := s.broadcastUpdate(conns, req, ep.GetContainerNetnsPath()); err != nil {
-		// Keep the endpoint cached: nothing retries an enrollment triggered by
-		// endpoint creation, and every connection that did not ACK has been
-		// closed, so ztunnel receives the endpoint in its next snapshot.
+	// Keep the endpoint cached whatever the outcome: nothing retries an
+	// enrollment triggered by endpoint creation, and every connection that did
+	// not ACK has been closed, so ztunnel receives the endpoint in its next
+	// snapshot.
+	acked, err := s.broadcastUpdate(conns, req, ep.GetContainerNetnsPath())
+	if acked {
+		return nil
+	}
+	if !errors.Is(err, errAckError) {
+		err = s.awaitDelivery(ep, delivery, err)
+	}
+	if err != nil {
 		s.metrics.EnrollmentFailures.WithLabelValues("send_failed").Inc()
 		return fmt.Errorf("sending update failed: %w", err)
 	}
 
 	return nil
+}
+
+// awaitDelivery waits until a ztunnel that connects later receives a workload
+// that no connected ztunnel acknowledged, so a new pod does not start while
+// its traffic is redirected to a ztunnel that does not serve it. The caller
+// blocks pod creation meanwhile, so it only waits after the initial snapshot
+// is seeded, while a ztunnel pod that can connect runs on the node, and until
+// a deadline shared by every enrollment of the same disconnected period. It
+// returns the delivery result, or sendErr if it gives up.
+func (s *Server) awaitDelivery(ep *endpoint.Endpoint, d *enrollDelivery, sendErr error) error {
+	if d == nil || s.enrollDeliveryTimeout <= 0 {
+		return sendErr
+	}
+	select {
+	case <-s.initialSnapshotSeeded:
+	default:
+		return sendErr
+	}
+	if !s.localZtunnelPodRunning() {
+		return sendErr
+	}
+	wait := time.Until(s.enrollDeliveryDeadline())
+	if wait <= 0 {
+		return sendErr
+	}
+
+	s.logger.Info("waiting for a ztunnel to receive the enrollment",
+		logfields.EndpointID, ep.GetID16(),
+		logfields.Duration, wait,
+	)
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-d.done:
+		return d.err
+	case <-timer.C:
+		s.logger.Warn("no ztunnel received the enrollment in time, it will be sent when ztunnel connects",
+			logfields.EndpointID, ep.GetID16(),
+		)
+		return sendErr
+	case <-s.stop:
+		return sendErr
+	}
+}
+
+// enrollDeliveryDeadline returns the deadline of the current period without a
+// ztunnel that received its initial snapshot, starting it if needed.
+func (s *Server) enrollDeliveryDeadline() time.Time {
+	s.connsMutex.Lock()
+	defer s.connsMutex.Unlock()
+	if s.deliveryDeadline.IsZero() {
+		s.deliveryDeadline = time.Now().Add(s.enrollDeliveryTimeout)
+	}
+	return s.deliveryDeadline
+}
+
+// localZtunnelPodRunning reports whether a ztunnel pod that is not being
+// deleted has its network set up on this node, so it can connect without
+// first creating an endpoint, which waiting enrollments would block. It
+// assumes so when the pod table is not available.
+func (s *Server) localZtunnelPodRunning() bool {
+	if s.db == nil || s.pods == nil {
+		return true
+	}
+	for pod := range s.pods.All(s.db.ReadTxn()) {
+		if pod.Pod == nil || !IsZtunnelPod(pod.Pod) || pod.DeletionTimestamp != nil || pod.Status.PodIP == "" {
+			continue
+		}
+		if pod.Status.Phase == slim_corev1.PodSucceeded || pod.Status.Phase == slim_corev1.PodFailed {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // removeInPodRules skips cleanup when the runtime has already removed the netns.
@@ -753,6 +890,8 @@ func (s *Server) DisenrollEndpoint(ep *endpoint.Endpoint) error {
 	if entry, ok := s.endpointCache[ep.GetID16()]; ok && entry.ep == ep {
 		uid = entry.workload.GetUid()
 		delete(s.endpointCache, ep.GetID16())
+		// Nothing is left to deliver to an enrollment still waiting.
+		entry.delivery.settle(nil)
 	}
 	select {
 	case <-s.initialSnapshotSeeded:
@@ -787,7 +926,7 @@ func (s *Server) DisenrollEndpoint(ep *endpoint.Endpoint) error {
 		},
 	}
 
-	if err := s.broadcastUpdate(conns, req, ""); err != nil {
+	if _, err := s.broadcastUpdate(conns, req, ""); err != nil {
 		return fmt.Errorf("sending update failed: %w", err)
 	}
 
@@ -851,6 +990,7 @@ func (s *Server) sendInitialSnapshot(zc *ztunnelConn, snapshot []enrolledEndpoin
 				delete(s.endpointCache, ep.GetID16())
 			}
 			s.endpointCacheMutex.Unlock()
+			entry.delivery.settle(fmt.Errorf("endpoint netns is gone: %w", err))
 			continue
 		}
 		if err != nil {
@@ -881,6 +1021,7 @@ func (s *Server) sendInitialSnapshot(zc *ztunnelConn, snapshot []enrolledEndpoin
 					logfields.EndpointID, ep.GetID16(),
 					logfields.Error, err,
 				)
+				entry.delivery.settle(err)
 				continue
 			}
 			if errors.Is(err, errAckError) {
@@ -892,10 +1033,12 @@ func (s *Server) sendInitialSnapshot(zc *ztunnelConn, snapshot []enrolledEndpoin
 					logfields.EndpointID, ep.GetID16(),
 					logfields.Error, err,
 				)
+				entry.delivery.settle(err)
 				continue
 			}
 			return fmt.Errorf("failed to send endpoint message: %w", err)
 		}
+		entry.delivery.settle(nil)
 	}
 
 	req := &pb.WorkloadRequest{
