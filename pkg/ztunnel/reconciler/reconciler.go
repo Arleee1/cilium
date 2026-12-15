@@ -1,3 +1,4 @@
+// This file was not reviewed by a human before submission
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
 
@@ -10,11 +11,13 @@ import (
 	"log/slog"
 
 	"github.com/cilium/cilium/pkg/endpoint"
+	endpointapi "github.com/cilium/cilium/pkg/endpoint/api"
 	"github.com/cilium/cilium/pkg/endpointmanager"
 	"github.com/cilium/cilium/pkg/endpointstate"
 	"github.com/cilium/cilium/pkg/k8s"
 	"github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2alpha1"
 	"github.com/cilium/cilium/pkg/k8s/resource"
+	k8sTables "github.com/cilium/cilium/pkg/k8s/tables"
 	"github.com/cilium/cilium/pkg/k8s/types"
 	"github.com/cilium/cilium/pkg/logging/logfields"
 	"github.com/cilium/cilium/pkg/option"
@@ -43,6 +46,15 @@ type params struct {
 	EndpointEventChannel        chan *xds.EndpointEvent
 	CiliumEndpointResource      resource.Resource[*types.CiliumEndpoint]
 	CiliumEndpointSliceResource resource.Resource[*v2alpha1.CiliumEndpointSlice]
+
+	// Pods resolves the pods of restored endpoints before their regeneration
+	// sets pod metadata. Without it, the initial snapshot waits for
+	// regeneration to complete.
+	Pods statedb.Table[k8sTables.LocalPod] `optional:"true"`
+
+	// EndpointAPIFence holds back endpoint creation until the initial
+	// snapshot is seeded.
+	EndpointAPIFence endpointapi.Fence `optional:"true"`
 }
 
 type EnrollmentReconciler struct {
@@ -55,6 +67,9 @@ type EnrollmentReconciler struct {
 	endpointEventCh             chan *xds.EndpointEvent
 	ciliumEndpointResource      resource.Resource[*types.CiliumEndpoint]
 	ciliumEndpointSliceResource resource.Resource[*v2alpha1.CiliumEndpointSlice]
+	pods                        statedb.Table[k8sTables.LocalPod]
+	// seeded is closed once the initial snapshot is seeded.
+	seeded chan struct{}
 }
 
 func NewEnrollmentReconciler(cfg params) reconciler.Operations[*table.EnrolledNamespace] {
@@ -72,9 +87,31 @@ func NewEnrollmentReconciler(cfg params) reconciler.Operations[*table.EnrolledNa
 		endpointEventCh:             cfg.EndpointEventChannel,
 		ciliumEndpointResource:      cfg.CiliumEndpointResource,
 		ciliumEndpointSliceResource: cfg.CiliumEndpointSliceResource,
+		pods:                        cfg.Pods,
+		seeded:                      make(chan struct{}),
 	}
 	cfg.Lifecycle.Append(ops)
+	// Hold back endpoint API requests, such as endpoint creation, until the
+	// subscription exists. An endpoint created earlier is only enrolled
+	// through the initial snapshot, which redirects its traffic to ztunnel
+	// only when a ztunnel receives the snapshot, so its traffic bypasses
+	// ztunnel until then. Without the pod table, the snapshot waits for the
+	// regeneration of restored endpoints, which waits for this fence.
+	if cfg.EndpointAPIFence != nil && cfg.Pods != nil {
+		cfg.EndpointAPIFence.Add("ztunnel-enrollment", ops.waitForInitialSnapshot)
+	}
 	return ops
+}
+
+// waitForInitialSnapshot waits until the initial snapshot is seeded and new
+// endpoints are enrolled as they are created.
+func (ops *EnrollmentReconciler) waitForInitialSnapshot(ctx context.Context) error {
+	select {
+	case <-ops.seeded:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // emitEndpointEvents sends endpoint events for all CiliumEndpoints/CiliumEndpointSlices
@@ -135,7 +172,7 @@ func (ops *EnrollmentReconciler) Update(ctx context.Context, txn statedb.ReadTxn
 	// Enroll all endpoints in this namespace
 	endpoints := ops.endpointManager.GetEndpointsByNamespace(ns.Name)
 	for _, ep := range endpoints {
-		if ep.GetContainerNetnsPath() == "" || isZtunnelPod(ep) {
+		if ep.GetContainerNetnsPath() == "" || ops.isZtunnelPod(ep) {
 			continue
 		}
 		err := ops.endpointEnroller.EnrollEndpoint(ep)
@@ -155,7 +192,7 @@ func (ops *EnrollmentReconciler) Update(ctx context.Context, txn statedb.ReadTxn
 func (ops *EnrollmentReconciler) Delete(ctx context.Context, txn statedb.ReadTxn, rev statedb.Revision, ns *table.EnrolledNamespace) error {
 	endpoints := ops.endpointManager.GetEndpointsByNamespace(ns.Name)
 	for _, ep := range endpoints {
-		if ep.GetContainerNetnsPath() == "" || isZtunnelPod(ep) {
+		if ep.GetContainerNetnsPath() == "" || ops.isZtunnelPod(ep) {
 			continue
 		}
 		err := ops.endpointEnroller.DisenrollEndpoint(ep)
@@ -187,13 +224,41 @@ func (ops *EnrollmentReconciler) Prune(ctx context.Context, txn statedb.ReadTxn,
 var _ reconciler.Operations[*table.EnrolledNamespace] = &EnrollmentReconciler{}
 
 // isZtunnelPod returns true if the endpoint is a ztunnel pod.
-// This checks for the "app=ztunnel-cilium" label that is set on ztunnel pods.
-func isZtunnelPod(ep *endpoint.Endpoint) bool {
-	labels := ep.GetLabels()
-	if label, ok := labels["k8s:app"]; ok {
+// This checks for the "app=ztunnel-cilium" label that is set on ztunnel pods,
+// inspecting both Kubernetes pod metadata and Cilium security identity labels.
+func (ops *EnrollmentReconciler) isZtunnelPod(ep *endpoint.Endpoint) bool {
+	if pod := zds.PodForEndpoint(ep, ops.db, ops.pods); pod != nil {
+		return zds.IsZtunnelPod(pod)
+	}
+	lbls := ep.GetLabels()
+	if label, ok := lbls["k8s:app"]; ok {
 		return label.Value == "ztunnel-cilium"
 	}
 	return false
+}
+
+// waitForRestoredEndpoints waits until restored endpoints are exposed by the
+// endpoint manager and their pods can be resolved. Regeneration is not
+// awaited: ztunnel only needs each endpoint's netns and pod identity, the
+// datapath keeps running the restored programs meanwhile, and a ztunnel that
+// reconnects after an agent restart is not ready until it gets the snapshot.
+func (ops *EnrollmentReconciler) waitForRestoredEndpoints(ctx context.Context, restorer endpointstate.Restorer) error {
+	if ops.pods == nil {
+		if err := restorer.WaitForEndpointRestore(ctx); err != nil {
+			return fmt.Errorf("failed to wait for endpoint restore: %w", err)
+		}
+		return nil
+	}
+	if err := restorer.WaitForEndpointRestoreWithoutRegeneration(ctx); err != nil {
+		return fmt.Errorf("failed to wait for endpoint restore: %w", err)
+	}
+	_, podsInitialized := ops.pods.Initialized(ops.db.ReadTxn())
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("failed to wait for pod table: %w", ctx.Err())
+	case <-podsInitialized:
+	}
+	return nil
 }
 
 func (ops *EnrollmentReconciler) Start(ctx cell.HookContext) error {
@@ -212,8 +277,8 @@ func (ops *EnrollmentReconciler) Start(ctx cell.HookContext) error {
 	}
 	// Wait for endpoint restore to complete before getting endpoints.
 	// This is to ensure that we don't miss any endpoints that are restored from disk.
-	if err := restorer.WaitForEndpointRestore(ctx); err != nil {
-		return fmt.Errorf("failed to wait for endpoint restore: %w", err)
+	if err := ops.waitForRestoredEndpoints(ctx, restorer); err != nil {
+		return err
 	}
 
 	ops.endpointManager.Subscribe(ops)
@@ -223,7 +288,7 @@ func (ops *EnrollmentReconciler) Start(ctx cell.HookContext) error {
 	for _, ep := range endpoints {
 		epNamespace := ep.GetK8sNamespace()
 		// If namespace is not enrolled or endpoint has no netns path or is ztunnel itself, skip
-		if epNamespace == "" || ep.GetContainerNetnsPath() == "" || isZtunnelPod(ep) {
+		if epNamespace == "" || ep.GetContainerNetnsPath() == "" || ops.isZtunnelPod(ep) {
 			continue
 		}
 		// Check if namespace is enrolled
@@ -239,6 +304,7 @@ func (ops *EnrollmentReconciler) Start(ctx cell.HookContext) error {
 		endpointsToEnroll = append(endpointsToEnroll, ep)
 	}
 	ops.endpointEnroller.SeedInitialSnapshot(endpointsToEnroll...)
+	close(ops.seeded)
 	ops.logger.Info("Enrollment reconciler initialized")
 	return nil
 }
@@ -252,7 +318,7 @@ func (ops *EnrollmentReconciler) Stop(cell.HookContext) error {
 func (ops *EnrollmentReconciler) EndpointCreated(ep *endpoint.Endpoint) {
 	epNamespace := ep.GetK8sNamespace()
 	// If namespace is not enrolled or endpoint has no netns path or is ztunnel itself, skip
-	if epNamespace == "" || ep.GetContainerNetnsPath() == "" || isZtunnelPod(ep) {
+	if epNamespace == "" || ep.GetContainerNetnsPath() == "" || ops.isZtunnelPod(ep) {
 		return
 	}
 	// Check if namespace is enrolled
@@ -278,7 +344,7 @@ func (ops *EnrollmentReconciler) EndpointCreated(ep *endpoint.Endpoint) {
 func (ops *EnrollmentReconciler) EndpointDeleted(ep *endpoint.Endpoint, _ endpoint.DeleteConfig) {
 	epNamespace := ep.GetK8sNamespace()
 	// If namespace is not enrolled or endpoint has no netns path or is ztunnel itself, skip
-	if epNamespace == "" || ep.GetContainerNetnsPath() == "" || isZtunnelPod(ep) {
+	if epNamespace == "" || ep.GetContainerNetnsPath() == "" || ops.isZtunnelPod(ep) {
 		return
 	}
 	// Check if namespace is enrolled

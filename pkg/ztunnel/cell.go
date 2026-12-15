@@ -1,3 +1,4 @@
+// This file was not reviewed by a human before submission
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/cilium/cilium/pkg/clustermesh"
 	"github.com/cilium/cilium/pkg/ztunnel/config"
+	"github.com/cilium/cilium/pkg/ztunnel/handoff"
 	"github.com/cilium/cilium/pkg/ztunnel/reconciler"
 	"github.com/cilium/cilium/pkg/ztunnel/xds"
 	"github.com/cilium/cilium/pkg/ztunnel/zds"
@@ -28,6 +30,9 @@ var Cell = cell.Module(
 	// ZDS server for ztunnel
 	zds.Cell,
 	reconciler.Cell,
+
+	// Tells terminating ztunnel pods when a local replacement is ready
+	handoff.Cell,
 )
 
 type ztunnelParams struct {

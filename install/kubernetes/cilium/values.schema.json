@@ -1,5 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "This file was not reviewed by a human before submission",
   "properties": {
     "MTU": {
       "type": "integer"
@@ -1936,6 +1937,11 @@
             "caAddress": {
               "type": "string"
             },
+            "drainTimeoutSeconds": {
+              "minimum": 1,
+              "maximum": 2147483647,
+              "type": "integer"
+            },
             "extraEnv": {
               "items": {
                 "required": []
@@ -1953,6 +1959,11 @@
                 "required": []
               },
               "type": "array"
+            },
+            "handoffTimeoutSeconds": {
+              "minimum": 1,
+              "maximum": 2147483647,
+              "type": "integer"
             },
             "healthPort": {
               "type": "integer"

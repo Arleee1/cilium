@@ -1,3 +1,4 @@
+// This file was not reviewed by a human before submission
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
 
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cilium/hive/cell"
 	"github.com/cilium/hive/hivetest"
 	"github.com/cilium/statedb"
 	"github.com/cilium/statedb/reconciler"
@@ -21,7 +23,9 @@ import (
 	"github.com/cilium/cilium/pkg/identity"
 	"github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2alpha1"
 	"github.com/cilium/cilium/pkg/k8s/resource"
+	slim_corev1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/api/core/v1"
 	slim_metav1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
+	k8sTables "github.com/cilium/cilium/pkg/k8s/tables"
 	"github.com/cilium/cilium/pkg/k8s/types"
 	"github.com/cilium/cilium/pkg/labels"
 	"github.com/cilium/cilium/pkg/option"
@@ -771,4 +775,238 @@ func TestEnrollmentReconciler_EndpointDeleted(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIsZtunnelPod(t *testing.T) {
+	previous := option.Config.K8sNamespace
+	option.Config.K8sNamespace = "kube-system"
+	t.Cleanup(func() { option.Config.K8sNamespace = previous })
+	ops := &EnrollmentReconciler{}
+	epPodLabelsOnly := createTestEndpoint(2, "kube-system", "ztunnel-cilium-def", "/var/run/netns/ztunnel2")
+	pod := &slim_corev1.Pod{
+		ObjectMeta: slim_metav1.ObjectMeta{
+			Namespace: "kube-system",
+			Labels:    map[string]string{"app": "ztunnel-cilium"},
+		},
+	}
+	epPodLabelsOnly.SetPod(pod)
+	assert.False(t, ops.isZtunnelPod(epPodLabelsOnly))
+	controller := true
+	pod.OwnerReferences = []slim_metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "DaemonSet", Name: "ztunnel-cilium", Controller: &controller}}
+	epPodLabelsOnly.SetPod(pod)
+	assert.True(t, ops.isZtunnelPod(epPodLabelsOnly))
+	pod.Namespace = "workloads"
+	epPodLabelsOnly.SetPod(pod)
+	assert.False(t, ops.isZtunnelPod(epPodLabelsOnly))
+
+	epLegacyKey := createTestEndpointWithLabels(
+		3, "kube-system", "ztunnel-cilium-ghi", "/var/run/netns/ztunnel3",
+		labels.Labels{"k8s:app": labels.NewLabel("app", "ztunnel-cilium", labels.LabelSourceK8s)},
+	)
+	assert.True(t, ops.isZtunnelPod(epLegacyKey))
+
+	epRegularPod := createTestEndpointWithLabels(
+		4, "kube-system", "app-pod", "/var/run/netns/app",
+		labels.Map2Labels(map[string]string{"app": "nginx"}, labels.LabelSourceK8s),
+	)
+	assert.False(t, ops.isZtunnelPod(epRegularPod))
+}
+
+// blockingRestorer exposes restored endpoints immediately but never finishes
+// regenerating them.
+type blockingRestorer struct{}
+
+func (blockingRestorer) WaitForEndpointRestoreWithoutRegeneration(ctx context.Context) error {
+	return nil
+}
+
+func (blockingRestorer) WaitForEndpointRestore(ctx context.Context) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (blockingRestorer) WaitForInitialPolicy(ctx context.Context) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestEnrollmentReconciler_StartSeedsBeforeRegeneration verifies that the
+// initial snapshot does not wait for restored endpoints to be regenerated when
+// their pods can be resolved from the pod table, and that restored endpoints
+// without pod metadata are classified from that table.
+func TestEnrollmentReconciler_StartSeedsBeforeRegeneration(t *testing.T) {
+	previous := option.Config.K8sNamespace
+	option.Config.K8sNamespace = "kube-system"
+	t.Cleanup(func() { option.Config.K8sNamespace = previous })
+
+	setup := func(t *testing.T, withPods bool) (*EnrollmentReconciler, *MockEndpointEnroller, func()) {
+		db := statedb.New()
+		nsTable, err := table.NewEnrolledNamespacesTable(db)
+		require.NoError(t, err)
+		podTable, err := k8sTables.NewPodTable(db)
+		require.NoError(t, err)
+
+		controller := true
+		wtxn := db.WriteTxn(nsTable, podTable)
+		for _, ns := range []string{"test-ns", "kube-system"} {
+			_, _, err := nsTable.Insert(wtxn, &table.EnrolledNamespace{Name: ns, Status: reconciler.StatusPending()})
+			require.NoError(t, err)
+		}
+		completePods := podTable.RegisterInitializer(wtxn, "test")
+		for _, pod := range []*slim_corev1.Pod{
+			{ObjectMeta: slim_metav1.ObjectMeta{Namespace: "test-ns", Name: "app", UID: "uid-app"}},
+			{ObjectMeta: slim_metav1.ObjectMeta{
+				Namespace: "kube-system", Name: "ztunnel-cilium-abc", UID: "uid-zt",
+				Labels: map[string]string{"app": "ztunnel-cilium"},
+				OwnerReferences: []slim_metav1.OwnerReference{{
+					APIVersion: "apps/v1", Kind: "DaemonSet", Name: "ztunnel-cilium", Controller: &controller,
+				}},
+			}},
+		} {
+			_, _, err := podTable.Insert(wtxn, k8sTables.LocalPod{Pod: pod})
+			require.NoError(t, err)
+		}
+		wtxn.Commit()
+
+		restoredEndpoint := func(id uint16, namespace, name, uid string) *endpoint.Endpoint {
+			ep := createTestEndpoint(id, namespace, name, "/var/run/netns/"+name)
+			ep.K8sUID = uid
+			return ep
+		}
+		epMgr := testendpointmanager.NewMockEndpointManager()
+		epMgr.Endpoints = []*endpoint.Endpoint{
+			restoredEndpoint(1, "test-ns", "app", "uid-app"),
+			restoredEndpoint(2, "kube-system", "ztunnel-cilium-abc", "uid-zt"),
+		}
+
+		restorer, restorerPromise := promise.New[endpointstate.Restorer]()
+		restorer.Resolve(blockingRestorer{})
+		enroller := NewMockEndpointEnroller()
+		ops := &EnrollmentReconciler{
+			db:                     db,
+			logger:                 hivetest.Logger(t),
+			enrolledNamespaceTable: nsTable,
+			endpointManager:        epMgr,
+			endpointEnroller:       enroller,
+			restorerPromise:        restorerPromise,
+			seeded:                 make(chan struct{}),
+		}
+		if withPods {
+			ops.pods = podTable
+		}
+		initPods := func() {
+			wtxn := db.WriteTxn(podTable)
+			completePods(wtxn)
+			wtxn.Commit()
+		}
+		return ops, enroller, initPods
+	}
+
+	t.Run("pod table available", func(t *testing.T) {
+		ops, enroller, initPods := setup(t, true)
+		done := make(chan error, 1)
+		go func() { done <- ops.Start(context.Background()) }()
+
+		select {
+		case err := <-done:
+			t.Fatalf("Start returned before the pod table was initialized: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		initPods()
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("Start is waiting for restored endpoints to be regenerated")
+		}
+		require.Len(t, enroller.enrolledEndpoints, 1, "the restored ztunnel endpoint must be excluded")
+		require.Contains(t, enroller.enrolledEndpoints, uint16(1))
+	})
+
+	t.Run("pod table unavailable", func(t *testing.T) {
+		ops, enroller, initPods := setup(t, false)
+		initPods()
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		require.ErrorIs(t, ops.Start(ctx), context.DeadlineExceeded)
+		require.Empty(t, enroller.enrolledEndpoints)
+	})
+}
+
+// testFence records the wait functions added to it.
+type testFence map[string]func(context.Context) error
+
+func (f testFence) Add(name string, waitFn func(context.Context) error) {
+	f[name] = waitFn
+}
+
+func (f testFence) Wait(ctx context.Context) error {
+	for _, waitFn := range f {
+		if err := waitFn(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TestEnrollmentReconciler_EndpointAPIWaitsForInitialSnapshot verifies that
+// endpoint creation waits until the initial snapshot is seeded, as the
+// reconciler does not redirect endpoints created earlier to ztunnel before a
+// ztunnel receives the snapshot. Without the pod table, it must not wait: the
+// snapshot then waits for restored endpoints to be regenerated, which waits
+// for the endpoint API.
+func TestEnrollmentReconciler_EndpointAPIWaitsForInitialSnapshot(t *testing.T) {
+	newReconciler := func(t *testing.T, withPods bool) (*EnrollmentReconciler, testFence) {
+		db := statedb.New()
+		nsTable, err := table.NewEnrolledNamespacesTable(db)
+		require.NoError(t, err)
+		var pods statedb.Table[k8sTables.LocalPod]
+		if withPods {
+			pods, err = k8sTables.NewPodTable(db)
+			require.NoError(t, err)
+		}
+		restorer, restorerPromise := promise.New[endpointstate.Restorer]()
+		restorer.Resolve(&MockRestorer{})
+		fence := testFence{}
+		ops := NewEnrollmentReconciler(params{
+			Config:                 config.Config{EnableZTunnel: true},
+			DB:                     db,
+			EnrolledNamespaceTable: nsTable,
+			Logger:                 hivetest.Logger(t),
+			Lifecycle:              &cell.DefaultLifecycle{},
+			EndpointManager:        testendpointmanager.NewMockEndpointManager(),
+			EndpointEnroller:       NewMockEndpointEnroller(),
+			RestorerPromise:        restorerPromise,
+			Pods:                   pods,
+			EndpointAPIFence:       fence,
+		})
+		return ops.(*EnrollmentReconciler), fence
+	}
+
+	t.Run("pod table available", func(t *testing.T) {
+		ops, fence := newReconciler(t, true)
+		require.Contains(t, fence, "ztunnel-enrollment")
+
+		waited := make(chan error, 1)
+		go func() { waited <- fence.Wait(context.Background()) }()
+		select {
+		case err := <-waited:
+			t.Fatalf("endpoint creation did not wait for the initial snapshot: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		require.NoError(t, ops.Start(context.Background()))
+		select {
+		case err := <-waited:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("endpoint creation still waits after the initial snapshot was seeded")
+		}
+	})
+
+	t.Run("pod table unavailable", func(t *testing.T) {
+		_, fence := newReconciler(t, false)
+		require.Empty(t, fence)
+	})
 }
