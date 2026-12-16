@@ -471,9 +471,9 @@ def trial(kube, args, run_id, index, profile, topology, path, rep, output, expec
         resource_samples = [resource_sample(kube, proxies)] if args.resource_metrics else []
         if resource_samples:
             write_json(directory / "resource-samples.json", resource_samples)
-        scheduled = paired_gate(args, index)
         verify_proxies(kube, proxies)
         measured_boundaries = log_boundaries(kube, proxies) if path == "mtls" else None
+        scheduled = paired_gate(args, index)
         started = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
         def load(lane):

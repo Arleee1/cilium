@@ -141,6 +141,9 @@ python3 contrib/testing/ztunnel-bench/bench.py \
 
 After both peers complete authenticated warmup for a trial, the local shared
 gate compares configuration and schedules the measured passes together.
+Proxy verification and measured log-boundary collection finish before that
+release, so slow preparation cannot consume or miss the shared start window.
+Proxy stability remains checked throughout load and during proof collection.
 Missing peers time out after five minutes; failed peers and mismatched matrices
 fail explicitly. Never reuse a sync directory for a retry. Each result records
 the common scheduled UTC timestamp and per-lane invocation start/end bounds;

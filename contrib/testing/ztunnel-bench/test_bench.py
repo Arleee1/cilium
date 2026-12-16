@@ -452,6 +452,34 @@ class LifecycleTests(unittest.TestCase):
             warmup = json.loads((Path(output) / "001-mtls" / "warmup-evidence.json").read_text())
             self.assertTrue(warmup[0]["inbound"])
 
+    def test_delayed_proxy_preparation_precedes_paired_release(self):
+        current = datetime(2026, 12, 15, 20, tzinfo=timezone.utc)
+        original = bench.log_boundaries
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return current
+
+        def delayed(*arguments):
+            nonlocal current
+            result = original(*arguments)
+            current += timedelta(seconds=31)
+            return result
+
+        def release(args, index):
+            nonlocal current
+            current += timedelta(seconds=5)
+            return current.isoformat().replace("+00:00", "Z")
+
+        with tempfile.TemporaryDirectory() as output, \
+                patch.object(bench, "datetime", Clock), \
+                patch.object(bench, "log_boundaries", delayed), \
+                patch.object(bench, "paired_gate", release):
+            record = self.execute(FakeKube(), output)[0]
+            self.assertEqual(bench.log_time(record["load_started"]),
+                             bench.log_time(record["scheduled"]))
+
     def test_missing_native_log_boundary_fails_before_warmup(self):
         kube = FakeKube()
         original = kube.call
