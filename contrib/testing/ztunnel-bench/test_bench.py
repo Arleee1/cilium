@@ -124,6 +124,32 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaises(bench.Failure):
             self.proof()
 
+    def test_churn_startup_calls_alone_cannot_prove_measured_traffic(self):
+        self.events = {
+            node: [event(direction) | {"observed_at": f"2026-12-15T20:00:00.{index:06d}Z"}
+                   for index in range(8)]
+            for node, direction in (("a", "outbound"), ("b", "inbound"))
+        }
+        counts = {}
+        self.assertIsNone(bench.evidence(self.events, self.source, self.target,
+                                        "spiffe.cilium", "ztbench-test", 9, counts))
+        self.assertEqual(counts, {"outbound": 8, "inbound": 8})
+        for node, direction in (("a", "outbound"), ("b", "inbound")):
+            self.events[node].append(event(direction) | {
+                "observed_at": "2026-12-15T20:00:10.000000Z"})
+        proof = bench.evidence(self.events, self.source, self.target,
+                               "spiffe.cilium", "ztbench-test", 9, counts)
+        self.assertEqual(counts, {"outbound": 9, "inbound": 9})
+        self.assertEqual(proof["outbound"], [self.events["a"][-1]])
+        self.assertEqual(proof["inbound"], [self.events["b"][-1]])
+        self.events["a"] = self.events["a"][:8] * 2
+        self.assertIsNone(bench.evidence(self.events, self.source, self.target,
+                                        "spiffe.cilium", "ztbench-test", 9, counts))
+        self.events["b"].append(event("inbound") | {"error": "certificate expired"})
+        with self.assertRaises(bench.Failure):
+            bench.evidence(self.events, self.source, self.target,
+                           "spiffe.cilium", "ztbench-test", 9, counts)
+
     def test_invalid_telemetry_counters_fail(self):
         for value in (True, 1.5, "1.5", "-1"):
             with self.subTest(value=value):

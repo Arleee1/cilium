@@ -197,8 +197,14 @@ Exact warmup events, including their runtime
 timestamps, are also excluded from measured proof. Fresh events on reused
 pooled HBONE connections remain valid. Keep clocks synchronized for interpreting
 absolute timestamps. Fresh pods and dedicated destinations isolate the evidence from earlier
-trials and other lanes. Only one matching event per direction per lane is
-retained, not unrelated proxy logs or all churn events. Missing evidence fails
+trials and other lanes. The last matching positive completion per direction per
+lane is retained, with compact counts of distinct completed connections.
+Churn requires more authenticated completions in both directions than the raw
+Fortio `WarmupCalls`: startup requests alone cannot prove measured traffic.
+Pooled profiles require positive completions, not one connection per request.
+All matching events are still checked for transport errors and identity
+mismatches. Unrelated proxy logs and the full churn stream are not retained.
+Missing evidence fails
 closed, including same-node runs on versions that
 do not expose the required authenticated events. HTTP success alone never
 establishes mTLS. This evidence uses the proxy's authenticated peer telemetry;

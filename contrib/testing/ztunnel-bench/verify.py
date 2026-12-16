@@ -80,7 +80,15 @@ def read_arm(root):
             else:
                 bench.require(record["evidence"]["kind"] == "unenrolled-namespace",
                               "direct traffic mislabeled as authenticated")
-            begin, end = guaranteed_window(record, json.loads(text))
+            raw = json.loads(text)
+            if record["path"] == "mtls" and record["profile"] == "churn":
+                warmup = bench.count(raw["WarmupCalls"], "Fortio warmup calls")
+                bench.require(record["warmup_calls"] == warmup, "raw warmup-call count mismatch")
+                for direction in ("inbound", "outbound"):
+                    completed = bench.count(record["evidence_completed_connections"][direction],
+                                            "authenticated completed connections")
+                    bench.require(completed > warmup, "startup calls alone cannot prove measured churn")
+            begin, end = guaranteed_window(record, raw)
             rows[key] = {"metrics": metrics, "raw": str(raw_path), "record": record,
                          "guaranteed_start": begin, "guaranteed_end": end}
         bench.require({key for key in rows if key[0] == layout} == expected,

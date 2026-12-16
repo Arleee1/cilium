@@ -128,11 +128,12 @@ def traffic_events(text, since=None, exclusive=False):
     return events
 
 
-def evidence(events_by_node, source, target, domain, namespace):
+def evidence(events_by_node, source, target, domain, namespace, minimum_completions=1, counts=None):
     """Require both authenticated peer directions for this exact workload pair."""
     result = {}
     for direction, pod in (("outbound", source), ("inbound", target)):
         matched = []
+        completed = set()
         for event in events_by_node[pod["node"]]:
             if (event.get("direction") != direction
                     or event.get("dst.hbone_addr") != address(target["ip"], 8080)
@@ -145,12 +146,15 @@ def evidence(events_by_node, source, target, domain, namespace):
             if event.get("message") == "connection complete":
                 sent = log_count(event.get("bytes_sent", 0), "HBONE bytes sent")
                 received = log_count(event.get("bytes_recv", 0), "HBONE bytes received")
-                if sent > 0 and received > 0 and not matched:
-                    matched.append(event)
-        if not matched:
-            return None
+                if sent > 0 and received > 0:
+                    completed.add(event_key(event))
+                    matched = [event]
+        if counts is not None:
+            counts[direction] = len(completed)
+        if len(completed) < minimum_completions:
+            matched = []
         result[direction] = matched
-    return result
+    return result if all(result.values()) else None
 
 
 def placements(nodes, topology, layout, lanes):
@@ -334,7 +338,7 @@ def event_key(event):
 
 
 def collect_evidence(kube, proxies, started, pairs, args, namespace, excluded=(),
-                     diagnostic=None):
+                     diagnostic=None, minimum_completions=None, completion_counts=None):
     deadline = time.monotonic() + 15
     while True:
         events = {}
@@ -349,8 +353,13 @@ def collect_evidence(kube, proxies, started, pairs, args, namespace, excluded=()
                 "--timestamps=true", "--since-time", cutoff), since=cutoff,
                 exclusive=isinstance(started, dict))
             events[node] = [e for e in events[node] if event_key(e) not in excluded]
-        proofs = [evidence(events, source, target, args.trust_domain, namespace)
-                  for source, target in pairs]
+        counts = [{} for _ in pairs]
+        proofs = [evidence(events, source, target, args.trust_domain, namespace,
+                           minimum_completions[lane] if minimum_completions is not None else 1,
+                           counts[lane])
+                  for lane, (source, target) in enumerate(pairs)]
+        if completion_counts is not None:
+            completion_counts[:] = counts
         if all(proofs):
             return proofs
         if time.monotonic() >= deadline:
@@ -358,6 +367,7 @@ def collect_evidence(kube, proxies, started, pairs, args, namespace, excluded=()
                 write_json(diagnostic, {
                     "namespace": namespace, "boundaries": started, "pairs": pairs,
                     "excluded_warmup_record_count": len(excluded), "matched": proofs,
+                    "completed_connections": counts,
                     "events": {
                         node: [event for event in records if namespace in (
                             event.get("src.namespace"), event.get("dst.namespace"))][-32:]
@@ -492,6 +502,8 @@ def trial(kube, args, run_id, index, profile, topology, path, rep, output, expec
                 "source": source, "target": target, "namespace": namespace,
                 "started": started, "command": command, "raw": str(raw.relative_to(output)),
                 "load_started": load_started, "load_finished": load_finished, "scheduled": scheduled,
+                "warmup_calls": count(json.loads(text)["WarmupCalls"], "Fortio warmup calls")
+                                if profile == "churn/new-conn-200qps" else None,
                 "evidence_boundaries": measured_boundaries,
                 "resource_samples": str((directory / "resource-samples.json").relative_to(output))
                                     if args.resource_metrics else None,
@@ -507,12 +519,19 @@ def trial(kube, args, run_id, index, profile, topology, path, rep, output, expec
                     resource_samples.append(resource_sample(kube, proxies))
                     write_json(directory / "resource-samples.json", resource_samples)
             records = [future.result() for future in futures]
+        completion_counts = []
+        minimum_completions = [
+            record["warmup_calls"] + 1 if record["warmup_calls"] is not None else 1
+            for record in records]
         proofs = collect_evidence(
             kube, proxies, measured_boundaries, pairs, args, namespace,
-            excluded=warmup_events, diagnostic=directory / "measured-failure.json"
+            excluded=warmup_events, diagnostic=directory / "measured-failure.json",
+            minimum_completions=minimum_completions, completion_counts=completion_counts,
         ) if path == "mtls" else None
         for lane, record in enumerate(records):
             record["evidence"] = proofs[lane] if proofs else {"kind": "unenrolled-namespace"}
+            if proofs:
+                record["evidence_completed_connections"] = completion_counts[lane]
         write_json(directory / "records.json", records)
         require(all(r["metrics"]["errors"] == 0 for r in records),
                 f"{namespace}: Fortio request errors; raw outputs and records retained")

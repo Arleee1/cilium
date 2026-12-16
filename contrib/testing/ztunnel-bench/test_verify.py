@@ -17,7 +17,7 @@ def timestamp(value):
     return value.isoformat().replace("+00:00", "Z")
 
 
-def fixtures(root, *, delay=0, skew=0, percentile=0.005):
+def fixtures(root, *, delay=0, skew=0, percentile=0.005, profile="latency/c1-50qps"):
     base = datetime(2026, 12, 15, 20, tzinfo=timezone.utc)
     invoked = base + timedelta(seconds=delay)
     native = invoked + timedelta(seconds=skew)
@@ -25,7 +25,7 @@ def fixtures(root, *, delay=0, skew=0, percentile=0.005):
         directory = root / layout
         directory.mkdir(parents=True)
         args = bench.arguments(["--nodes", "node-a", "node-b", "--image", "fortio:test",
-                                "--profiles", "latency/c1-50qps", "--topologies", "cross-node",
+                                "--profiles", profile, "--topologies", "cross-node",
                                 "--layout", layout, "--lanes", "2", "--allow-concurrency"])
         args.sync_role = "upstream" if root.name == "a" else "ha"
         records = []
@@ -49,7 +49,8 @@ def fixtures(root, *, delay=0, skew=0, percentile=0.005):
                     }
 
                 raw = sample() | {"ActualDuration": 10_000_000_000,
-                                  "StartTime": timestamp(native), "RetCodes": {"200": 10}}
+                                  "StartTime": timestamp(native), "RetCodes": {"200": 10},
+                                  "WarmupCalls": 8}
                 raw["DurationHistogram"]["Percentiles"][1]["Value"] = percentile + lane * 0.001
                 text = json.dumps(raw)
                 (trial / f"lane-{lane}.json").write_text(text)
@@ -64,7 +65,7 @@ def fixtures(root, *, delay=0, skew=0, percentile=0.005):
                     for direction in ("inbound", "outbound")
                 })
                 records.append({
-                    "layout": layout, "profile": "latency", "case": "c1-50qps",
+                    "layout": layout, "profile": profile.split("/")[0], "case": profile.split("/")[1],
                     "topology": "cross-node", "path": path, "rep": 1, "lane": lane,
                     "namespace": namespace, "metrics": bench.parse_fortio(text),
                     "raw": f"{path}/lane-{lane}.json", "scheduled": timestamp(base),
@@ -75,6 +76,8 @@ def fixtures(root, *, delay=0, skew=0, percentile=0.005):
                     "evidence_boundaries": {node: timestamp(native)
                                             for node in ("node-a", "node-b")},
                     "evidence": evidence if path == "mtls" else {"kind": "unenrolled-namespace"},
+                    "warmup_calls": 8,
+                    "evidence_completed_connections": {"inbound": 9, "outbound": 9},
                 })
             bench.write_json(trial / "warmup-evidence.json", warmup)
         bench.write_json(directory / "results.json", {
@@ -83,6 +86,25 @@ def fixtures(root, *, delay=0, skew=0, percentile=0.005):
 
 
 class VerificationTests(unittest.TestCase):
+    def test_churn_counts_must_exceed_raw_startup_calls(self):
+        with tempfile.TemporaryDirectory() as root:
+            a, b = Path(root) / "a", Path(root) / "b"
+            fixtures(a, profile="churn/new-conn-200qps")
+            fixtures(b, profile="churn/new-conn-200qps")
+            self.assertEqual(verify.compare(a, b)["lane_comparisons"], 8)
+            path = b / "spread" / "results.json"
+            data = json.loads(path.read_text())
+            record = next(row for row in data["records"] if row["path"] == "mtls")
+            record["evidence_completed_connections"]["inbound"] = 8
+            bench.write_json(path, data)
+            with self.assertRaisesRegex(bench.Failure, "startup calls alone"):
+                verify.compare(a, b)
+            record["evidence_completed_connections"]["inbound"] = 9
+            record["warmup_calls"] = 7
+            bench.write_json(path, data)
+            with self.assertRaisesRegex(bench.Failure, "warmup-call count mismatch"):
+                verify.compare(a, b)
+
     def test_skewed_native_clocks_do_not_change_guaranteed_overlap_or_pool_percentiles(self):
         with tempfile.TemporaryDirectory() as root:
             a, b = Path(root) / "a", Path(root) / "b"
