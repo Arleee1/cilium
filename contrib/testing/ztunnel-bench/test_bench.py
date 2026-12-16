@@ -184,6 +184,25 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(plan["peak_connections"], 128)
         self.assertEqual(plan["load_seconds"], 120)
 
+    def test_uniform_profile_is_opt_in_and_changes_only_pacing(self):
+        args = self.args("--duration", "10")
+        self.assertEqual(args.profiles,
+                         ["latency/c1-50qps", "rate/q1000", "churn/new-conn-200qps"])
+        self.assertEqual(bench.PROFILES["rate/q1000"], ["-qps", "1000", "-c", "32"])
+        original = bench.fortio_command(args, "rate/q1000", "10.0.0.2")
+        uniform = bench.fortio_command(args, "rate-uniform/q1000", "10.0.0.2")
+        self.assertNotIn("-uniform", original)
+        self.assertEqual(uniform.count("-uniform"), 1)
+        self.assertEqual([flag for flag in uniform if flag != "-uniform"], original)
+        with patch.object(bench.subprocess, "run", side_effect=AssertionError("live access")), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            bench.main(["--nodes", "node-a", "node-b", "--image", "fortio:test",
+                        "--profiles", "rate-uniform/q1000", "--duration", "10",
+                        "--lanes", "2", "--allow-concurrency"])
+        plan = json.loads(output.getvalue())
+        self.assertEqual(plan["configuration"]["profiles"], ["rate-uniform/q1000"])
+        self.assertEqual(plan["peak_connections"], 64)
+
     def test_explicit_live_gate_and_bounds(self):
         for extra in (["--execute"], ["--lanes", "2"], ["--duration", "61"],
                       ["--repetitions", "6"], ["--lanes", "17", "--allow-concurrency"]):

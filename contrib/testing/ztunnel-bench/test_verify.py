@@ -86,6 +86,14 @@ def fixtures(root, *, delay=0, skew=0, percentile=0.005, profile="latency/c1-50q
 
 
 class VerificationTests(unittest.TestCase):
+    def test_uniform_cannot_be_compared_as_the_original_rate_profile(self):
+        with tempfile.TemporaryDirectory() as root:
+            a, b = Path(root) / "a", Path(root) / "b"
+            fixtures(a, profile="rate/q1000")
+            fixtures(b, profile="rate-uniform/q1000")
+            with self.assertRaisesRegex(bench.Failure, "different measured load configurations"):
+                verify.compare(a, b)
+
     def test_churn_counts_must_exceed_raw_startup_calls(self):
         with tempfile.TemporaryDirectory() as root:
             a, b = Path(root) / "a", Path(root) / "b"

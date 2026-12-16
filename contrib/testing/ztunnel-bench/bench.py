@@ -23,6 +23,7 @@ PROFILES = {
     "latency/c1-50qps": ["-qps", "50", "-c", "1", "-uniform", "-nocatchup"],
     "rate/q1000": ["-qps", "1000", "-c", "32"],
     "churn/new-conn-200qps": ["-keepalive=false", "-c", "8", "-qps", "200"],
+    "rate-uniform/q1000": ["-qps", "1000", "-c", "32", "-uniform"],
 }
 OWNER = "io.cilium.ztunnel-bench/run"
 ENROLLMENT = "io.cilium/mtls-enabled"
@@ -594,7 +595,8 @@ def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--nodes", nargs="+", required=True, help="explicit existing Linux node names")
     parser.add_argument("--image", required=True, help="Fortio image, preferably pinned by digest")
-    parser.add_argument("--profiles", nargs="+", choices=list(PROFILES), default=list(PROFILES))
+    parser.add_argument("--profiles", nargs="+", choices=list(PROFILES),
+                        default=["latency/c1-50qps", "rate/q1000", "churn/new-conn-200qps"])
     parser.add_argument("--topologies", nargs="+", choices=["same-node", "cross-node"],
                         default=["same-node", "cross-node"])
     parser.add_argument("--layout", choices=["spread", "concentrate"], default="spread")
@@ -642,7 +644,7 @@ def main(argv=None):
             "offline": True, "configuration": vars(args),
             "peak_fixture_pods": args.lanes * 2,
             "peak_connections": args.lanes * max(
-                32 if p == "rate/q1000" else 8 if p.startswith("churn/") else 1
+                int(PROFILES[p][PROFILES[p].index("-c") + 1])
                 for p in args.profiles),
             "load_seconds": args.duration * args.repetitions * len(args.profiles)
                             * len(args.topologies) * 2,

@@ -55,6 +55,28 @@ node; cross-node clients use the next supplied node. Cross-node concentration
 stresses one destination node but necessarily also loads the next source node.
 Lanes start concurrently, not at an exactly synchronized instant.
 
+## Optional uniform rate diagnostic
+
+`rate-uniform/q1000` is explicitly opt-in through `--profiles`. It uses the same
+1000 QPS, 32 connections, target, request size and measurement flags as
+`rate/q1000`, adding only Fortio `-uniform` to spread thread scheduling offsets.
+The original three-profile default matrix and `rate/q1000` remain unchanged.
+
+```sh
+python3 contrib/testing/ztunnel-bench/bench.py \
+  --nodes node-a node-b --image fortio/fortio:YOUR_REVIEWED_VERSION \
+  --profiles rate-uniform/q1000 --duration 10
+```
+
+This profile tests sensitivity to the original rate workload's synchronized
+bursts. It is not a production tuning change or a speedup on the original
+workload. Results have the distinct `profile: rate-uniform`, `case: q1000` key.
+Both arms of a comparison must use the same profile; the paired verifier rejects
+uniform versus original rate results. Keep primary results separate, report
+actual achieved QPS, and bracket diagnostics with unchanged default runs when
+investigating temporal noise. The same live opt-in, enrollment and authenticated
+traffic requirements apply.
+
 ## Explicit live execution
 
 **Live execution creates pods and sends load. Do not add these flags for an
